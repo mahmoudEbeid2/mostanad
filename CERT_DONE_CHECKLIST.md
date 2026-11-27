@@ -30,6 +30,8 @@ The certificates feature is **DONE** when every scenario below passes on product
 | 18 | A COA with empty result cells | Finalizes as a normal certificate: a number given, no watermark |
 | 19 | Experiment mode's batch size | Pack × quantity, or the quantity in its own unit; never «2400 L» for 2400 bottles (code check) |
 | 20 | COA design untouched | Signature, table (its height) and footer render exactly as the source design: each COA and its template's design are rendered with the places hidden and compared pixel by pixel (above the table, the table, below it) |
+| 21 | FSC: FSCAVIV22-066.pdf + «FSC لـ ADDHEPA و OLIGOVET و H-RESPI» | Exactly 1 FSC; its table = those 3 products (name, pack, form, category); none of the sample's 17 products; 0 blanks; finalize gives the next number (FSCAVIV26-067); outside the values the page is identical to the design (the table keeps its 17-row height; signature, footer text, its icons and QR in place) |
+| 22 | A table bigger than its design (the HC, the FSC with one row more) | Grows only when what is below it moves as one piece (footer text, its icons, QR together, nothing overlapping); otherwise blocked (`table_full:N/k`), never a broken layout |
 
 ## How each scenario is checked
 

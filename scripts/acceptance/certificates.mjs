@@ -22,7 +22,7 @@ import { notMadeTypes } from "../../src/services/intake/expressService.js";
 import { createRequest, getRequest } from "../../src/services/certificates/workflow/requestService.js";
 import { reviewAction, revise, reviewChecks } from "../../src/services/certificates/workflow/reviewService.js";
 import { finalize, editValues } from "../../src/services/certificates/certificates/editService.js";
-import { isBlocking, isNA } from "../../src/services/certificates/generation/batchService.js";
+import { isBlocking, isNA, loadDesign, renderDesign } from "../../src/services/certificates/generation/batchService.js";
 import { batchFacts, guardBatchSize } from "../../src/services/certificates/experiment/experimentFill.js";
 import { fieldRole } from "../../src/services/certificates/generation/batchAnswer.js";
 import { listSchemes, formatNumber } from "../../src/services/certificates/generation/docNumbers.js";
@@ -42,7 +42,10 @@ const DIR = arg("--files");
 const KEEP = process.argv.includes("--keep");
 const ONLY = arg("--only") ? new Set(arg("--only").split(",").map(Number)) : null;
 const COMPANY = "ADDVET";
-const FILES = { coc: "ADDVET OMAN COC 10-26.pdf", coa: "ADDVET OMAN COA 10-26.pdf", hc: "ADDVET HC OMAN 10-26.pdf", mo: "MADADD2610001.pdf", invoice: "BRN2025002 - ROSHAN.pdf" };
+const FILES = { coc: "ADDVET OMAN COC 10-26.pdf", coa: "ADDVET OMAN COA 10-26.pdf", hc: "ADDVET HC OMAN 10-26.pdf", mo: "MADADD2610001.pdf", invoice: "BRN2025002 - ROSHAN.pdf", fsc: "FSCAVIV22-066.pdf" };
+// the drop of scenario 1 (the FSC sample is dropped alone, in #21)
+const DROP1 = [FILES.coc, FILES.coa, FILES.hc, FILES.mo, FILES.invoice];
+const FSC_PRODUCTS = ["ADDHEPA", "OLIGOVET", "H-RESPI"];
 // the MO's 10 lines (MADADD2610001): the request must be exactly these products in these packs
 const MO_LINES = [["ADDMECTIN", "100 mL"], ["SULFAPRIM", "100 mL"], ["OLIGOVET", "100 mL"], ["ADDOXY 200-LA", "100 mL"], ["ADD-E120", "1 L"], ["AMINOVITA", "1 L"], ["H-DURIN", "1 L"], ["H-RESPI", "1 L"], ["CURCUMARIN", "1 L"], ["ADDHEPA", "1 L"]];
 const MO_CUSTOMER = "Madhoob Trading Group";
@@ -86,10 +89,10 @@ async function scenario(n, title, fn) {
 }
 
 // ── shared steps ─────────────────────────────────────────────────────────────────────────────────────
-async function drop(admin, message) {
+async function drop(admin, message, files = DROP1) {
   const conv = await assistant.createConversation(admin, { companyId: null });
   created.conversations.push(conv.id);
-  const atts = await storeAttachments({ conversationId: conv.id, companyId: null, actor: admin, files: Object.values(FILES).map((f) => ({ buffer: fs.readFileSync(path.join(DIR, f)), originalname: f, mimetype: "application/pdf" })) });
+  const atts = await storeAttachments({ conversationId: conv.id, companyId: null, actor: admin, files: files.map((f) => ({ buffer: fs.readFileSync(path.join(DIR, f)), originalname: f, mimetype: "application/pdf" })) });
   const turn = await assistant.sendMessage(admin, conv.id, { text: message, attachmentIds: atts.map((a) => a.id) });
   const first = turn.message?.toolCalls?.[0] || null;
   let batch = await prisma.intakeBatch.findFirst({ where: { conversationId: conv.id }, orderBy: { createdAt: "desc" } });
@@ -646,6 +649,138 @@ async function main() {
     return { pass: !bad.length, detail: bad.length ? bad.join(" · ") : `${coas.length} COAs identical to their design outside the places (header, table, signature + footer) · ${seen.slice(0, 3).join(", ")}${seen.length > 3 ? " …" : ""}` };
   });
 
+  // ── FSC (28 Nov): a per-glyph design (Illustrator's letter-pair kerning) and a table that keeps its height ──
+  // a page's pixels with the places (values) hidden: the design itself; a table's rows hidden too
+  const HIDE_ROWS = "<style>[data-field],[data-field] *,[data-group-cell],[data-group-cell] *{visibility:hidden!important}</style>";
+  const hideAll = (html) => (/<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${HIDE_ROWS}</head>`) : HIDE_ROWS + html);
+  const shots = async (html) => (await screenshotPages(hideAll(html))).map((x) => PNG.sync.read(Buffer.from(x.png)));
+  // a pixel that differs (beyond a faint watermark's shade)
+  const px = (img, x, y) => {
+    const i = (y * img.width + x) * 4;
+    return [img.data[i], img.data[i + 1], img.data[i + 2]];
+  };
+  const differ = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])) > 48;
+  const ink = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 225;
+  /**
+   * Below a table (from y, page img), the render against the design: each block of ink (rows of ink, split
+   * by blank rows) must be the design's own block either in place (pinned) or moved down by delta as one
+   * piece — a footer whose text moved without its icons, or two things drawn over each other, is neither.
+   * → [problem]
+   */
+  function blocksIntact(mine, design, y0, delta) {
+    const out = [];
+    const H = mine.height;
+    const W = mine.width;
+    let y = Math.max(0, Math.ceil(y0));
+    while (y < H) {
+      while (y < H && ![...Array(W).keys()].some((x) => ink(px(mine, x, y)))) y++;
+      if (y >= H) break;
+      const top = y;
+      let gap = 0;
+      while (y < H && gap <= 2) {
+        gap = [...Array(W).keys()].some((x) => ink(px(mine, x, y))) ? 0 : gap + 1;
+        y++;
+      }
+      const bottom = y - gap;
+      let inPlace = 0;
+      let moved = 0;
+      let n = 0;
+      for (let yy = top; yy < bottom; yy++)
+        for (let x = 0; x < W; x++) {
+          const c = px(mine, x, yy);
+          if (!ink(c) && !ink(px(design, x, yy))) continue;
+          n++;
+          if (differ(c, px(design, x, yy))) inPlace++;
+          if (yy - delta < 0 || differ(c, px(design, x, Math.round(yy - delta)))) moved++;
+        }
+      const bad = Math.min(inPlace, moved);
+      if (n && bad / n > 0.01) out.push(`block at y ${top}–${bottom}: ${bad} of ${n} inked px match the design neither in place nor moved by ${Math.round(delta)} px`);
+    }
+    return out;
+  }
+
+  await scenario(21, "FSC: «FSC لـ ADDHEPA و OLIGOVET و H-RESPI» with FSCAVIV22-066.pdf → 1 FSC, those 3 products, number on finalize, design kept", async () => {
+    const r = await drop(admin, `FSC لـ ${FSC_PRODUCTS.join(" و ")}`, [FILES.fsc]);
+    const reqId = r.view?.express?.request?.id;
+    if (!reqId) return { pass: false, detail: `no request (${r.view?.express?.summary?.en || r.view?.express?.replyAr || "?"})` };
+    const fscs = await certsOf(reqId, "FSC");
+    const others = (await certsOf(reqId)).filter((c) => c.certificateType.code !== "FSC");
+    if (fscs.length !== 1) return { pass: false, detail: `${fscs.length} FSCs (and ${others.length} other certificates) on request ${reqId.slice(0, 8)}` };
+    const c = fscs[0];
+    const { values, htmlFileId } = await valuesOf(c);
+    const design = await loadDesign(new Map(), c.templateVersionId);
+    const g = design.groups[0];
+    const rows = values[g?.key]?.rows || [];
+    const problems = [];
+    const nameKey = design.fields.find((f) => f.groupKey === g.key && /product\.name$/.test(f.source?.path || ""))?.key;
+    const names = rows.map((row) => flat(row[nameKey]));
+    const want = new Set(FSC_PRODUCTS.map(norm));
+    if (rows.length !== 3 || !names.every((n) => [...want].some((w) => norm(n).startsWith(w)))) problems.push(`rows: ${names.join(" | ") || "none"}`);
+    for (const row of rows) for (const f of design.fields.filter((x) => x.groupKey === g.key)) if (!flat(row[f.key])) problems.push(`${flat(row[nameKey])}: ${f.label} empty`);
+    // none of the sample's 17 products
+    const sampleNames = (g.geometry?.sampleRows || []).map((sr) => flat(sr[nameKey])).filter(Boolean);
+    const text = visible(await printedText(htmlFileId));
+    const leaked = sampleNames.filter((n) => !FSC_PRODUCTS.some((w) => norm(n).startsWith(norm(w))) && text.includes(n));
+    if (leaked.length) problems.push(`sample products printed: ${leaked.join(", ")}`);
+    if (blockingOf(values).length) problems.push(`blanks: ${blockingOf(values).map(([k]) => k).join(", ")}`);
+    // the design kept: same pages, the page outside the rows identical (the table keeps its 17-row height,
+    // signature, footer text, its icons and QR where the design has them)
+    const version = await prisma.templateVersion.findUnique({ where: { id: c.templateVersionId }, select: { preparedFileId: true } });
+    const [mine, src] = await Promise.all([shots(await printedText(htmlFileId)), shots(await printedText(version.preparedFileId))]);
+    if (mine.length !== src.length) problems.push(`${mine.length} pages, the design ${src.length}`);
+    else
+      for (let i = 0; i < mine.length; i++) {
+        let n = 0;
+        for (let y = 0; y < mine[i].height; y++) for (let x = 0; x < mine[i].width; x++) if (differ(px(mine[i], x, y), px(src[i], x, y))) n++;
+        if (n / (mine[i].width * mine[i].height) > DIFF_TOLERANCE) problems.push(`page ${i + 1}: ${n} px differ from the design outside the values`);
+      }
+    // the number is given on finalize: the scheme's next (FSCAVIV26-067)
+    const scheme = (await listSchemes(cid)).find((x) => x.certCode === "FSC");
+    let number = null;
+    try {
+      const fresh = await prisma.certificate.findUnique({ where: { id: c.id } });
+      await finalize(c.id, cid, admin.id, { expectedVersion: fresh.currentVersion });
+      created.certificates.add(c.id);
+      number = (await prisma.documentNumber.findFirst({ where: { certificateId: c.id }, select: { number: true } }))?.number;
+    } catch (err) {
+      problems.push(`finalize refused: ${err.code || ""} ${err.message}`);
+    }
+    if (number !== scheme?.next) problems.push(`number ${number || "none"}, want ${scheme?.next}`);
+    const finalHtml = visible(await printedText((await valuesOf(await prisma.certificate.findUnique({ where: { id: c.id } }))).htmlFileId));
+    if (number && !finalHtml.includes(number)) problems.push(`${number} not printed`);
+    ctx.fsc = { certificateId: c.id };
+    return { pass: !problems.length, detail: problems.length ? problems.join(" · ") : `1 FSC · ${names.join(", ")} · number ${number} · 0 blanks · the page outside the values identical to the design` };
+  });
+
+  await scenario(22, "A table bigger than its design: footer text, icons and QR stay together, nothing overlaps — or it is blocked", async () => {
+    const out = [];
+    const problems = [];
+    const tryTable = async (label, c, extra) => {
+      const { values } = await valuesOf(await prisma.certificate.findUnique({ where: { id: c.id } }));
+      const design = await loadDesign(new Map(), c.templateVersionId);
+      const g = design.groups.find((x) => x.geometry);
+      if (!g) return problems.push(`${label}: no table`);
+      const k = g.geometry.sampleRowCount;
+      const have = values[g.key]?.rows || [];
+      const rows = Array.from({ length: k + extra }, (_, i) => have[i % Math.max(1, have.length)] || {});
+      const r = await renderDesign(design, { ...values, [g.key]: { rows } }, { label: "acceptance:table" });
+      const flags = r.flags[g.key] || [];
+      const info = r.geometry?.[g.key] || {};
+      const [mine, src] = await Promise.all([shots(r.html), shots(await fileStore.readText(design.version.preparedFileId))]);
+      const pg = (g.geometry.page || 1) - 1;
+      const blocked = flags.some((f) => String(f).startsWith("table_full"));
+      const issues = mine[pg] && src[pg] ? blocksIntact(mine[pg], src[pg], g.geometry.band.y1 + (blocked ? 0 : Math.max(0, info.delta || 0)), blocked ? 0 : info.delta || 0) : ["page missing"];
+      if (issues.length) problems.push(`${label} (${k + extra} rows, design ${k}): ${issues.slice(0, 2).join("; ")}`);
+      out.push(`${label} ${k + extra} rows in a ${k}-row design → ${blocked ? `blocked (${flags.find((f) => f.startsWith("table_full"))})` : `grew ${Math.round(info.delta || 0)} px`}`);
+    };
+    const hc = (await certsOf(ctx.requestId, "HC"))[0];
+    if (hc) await tryTable("HC", hc, 1);
+    else problems.push("no HC (see #9)");
+    if (ctx.fsc) await tryTable("FSC", { id: ctx.fsc.certificateId, templateVersionId: (await prisma.certificate.findUnique({ where: { id: ctx.fsc.certificateId } })).templateVersionId }, 1);
+    else problems.push("no FSC (see #21)");
+    return { pass: !problems.length, detail: [...out, ...problems].join(" · ") };
+  });
+
   await scenario(14, "Deep link with another company selected opens and switches company", async () => {
     const call = (type, id, company = null) =>
       new Promise((resolve) => {
@@ -707,7 +842,7 @@ try {
   console.log("\n════ Certificates — definition of done ════");
   for (const r of results.sort((a, b) => a.n - b.n)) console.log(`${r.pass ? "PASS" : "FAIL"}  #${String(r.n).padStart(2)}  ${r.title}${r.detail ? `\n        ${r.detail}` : ""}`);
   const passed = results.filter((r) => r.pass).length;
-  console.log(`\n${passed} / ${results.length} passed · ${Math.round((Date.now() - t0) / 1000)} s${results.length === 20 ? "" : " (not every scenario ran)"}`);
+  console.log(`\n${passed} / ${results.length} passed · ${Math.round((Date.now() - t0) / 1000)} s${results.length === 22 ? "" : " (not every scenario ran)"}`);
   await prisma.$disconnect();
   process.exit(exitCode);
 }

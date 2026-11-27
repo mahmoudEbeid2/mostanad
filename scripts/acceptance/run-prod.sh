@@ -8,7 +8,7 @@ HOST="${PROD_HOST:-root@191.218.161.132}"
 KEY="${PROD_KEY:-$HOME/.ssh/dossira_deploy_ed25519}"
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$HERE/fixtures/addvet"
-FILES=("ADDVET OMAN COC 10-26.pdf" "ADDVET OMAN COA 10-26.pdf" "ADDVET HC OMAN 10-26.pdf" "MADADD2610001.pdf" "BRN2025002 - ROSHAN.pdf")
+FILES=("ADDVET OMAN COC 10-26.pdf" "ADDVET OMAN COA 10-26.pdf" "ADDVET HC OMAN 10-26.pdf" "MADADD2610001.pdf" "BRN2025002 - ROSHAN.pdf" "FSCAVIV22-066.pdf")
 for f in "${FILES[@]}"; do [ -f "$FIX/$f" ] || { echo "missing fixture: $FIX/$f (see fixtures/addvet/README.md)"; exit 2; }; done
 
 RUN="acceptance-$(date +%Y%m%d-%H%M%S)-$$"
