@@ -49,6 +49,9 @@ async function main() {
   assert("the summary says it: 0 certificates — why — what to do", s.summary.ok === false && /اتعمل 0 شهادات/.test(s.summary.ar) && /اعمل قوالب من الملفات دي/.test(s.summary.ar), s.summary);
   s = expressSteps({}, [certItem("done", { result: { template: { code: "COA" } } })], { stage: "done", templates: { v1: { code: "COA", status: "active" }, v2: { code: "FSC", status: "needs_table" } }, certificates: [{ status: "draft" }, { status: "draft" }], generation: {} });
   assert("2 drafts, one template used and one needing a person → certificates green, templates amber", s.steps.find((x) => x.key === "certificates").status === "ok" && s.steps.find((x) => x.key === "templates").status === "warn" && s.summary.ok === true, s.steps);
+  // 28 Nov: the same files again, nothing new to make — the earlier request is reused, never "0 certificates — no active template"
+  s = expressSteps({}, [certItem("duplicate", { result: { reused: true } })], { stage: "done", requestedTypes: ["COA", "COC"], templates: { v1: { code: "COA", status: "active" } }, certificates: [], generation: { requestId: "r1", nothingNew: true, sameFiles: true, reusedCertificates: 21 } });
+  assert("same files again: the earlier request reused, its link, nothing said not made", s.summary.ok === true && /استخدمنا الطلب اللي اتعمل قبلها \(21 شهادة\)/.test(s.summary.ar) && s.summary.link === "/certificates/requests/r1" && !/0 شهادات|مفيش قالب/.test(s.steps.map((x) => x.ar).join(" ")), s);
   assert("a bundle (one file, a certificate per product) also brings its type", newEntities([{ action: "bundle_template", certCode: "HC", products: [] }]).certificateTypes.includes("HC"));
 
   const co = await createCompany("addvet");

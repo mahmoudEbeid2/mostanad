@@ -1,4 +1,4 @@
-// Certificates — definition of done (CERT_DONE_CHECKLIST.md): the 19 scenarios, run on PRODUCTION against
+// Certificates — definition of done (CERT_DONE_CHECKLIST.md): the 20 scenarios, run on PRODUCTION against
 // the company ADDVET with the client's real files, PASS / FAIL per scenario. Everything the run creates is
 // deleted at the end (exact ids it recorded — never by pattern), and the numbering counters it moved are
 // put back as they were. Run it after every certificates-related deploy; a FAIL blocks the "done" report.
@@ -30,6 +30,9 @@ import { samePack, splitNamePack } from "../../src/services/certificates/matchin
 import { readPages } from "../../src/services/intake/intakeText.js";
 import * as fileStore from "../../src/services/certificates/storage/fileStore.js";
 import { entityCompany } from "../../src/controllers/certificatesV2/workflowController.js";
+import { screenshotPages } from "../../src/services/certificates/engine/rendererClient.js";
+import pixelmatch from "pixelmatch";
+import { PNG } from "pngjs";
 
 const arg = (name) => {
   const i = process.argv.indexOf(name);
@@ -227,7 +230,7 @@ async function main() {
     return { pass: cocs.length > 0 && !bad.length, detail: bad.length ? bad.join(" · ") : `${cocs.length} COCs clean` };
   });
 
-  await scenario(5, "COA of every product: no blank (an unknown result / batch size is taken off — #15); batch, dates with file + page", async () => {
+  await scenario(5, "COA of every product: nothing blocking (an unknown result / batch size is an empty cell — #15); batch, dates with file + page", async () => {
     const coas = await certsOf(ctx.requestId, "COA");
     if (!coas.length) return { pass: false, detail: "no COA drafts" };
     const bad = [];
@@ -236,7 +239,7 @@ async function main() {
       const fields = await fieldsOf(c.templateVersionId);
       const role = new Map(fields.map((f) => [f.key, fieldRole(f)]));
       const problems = [];
-      // 28 Nov (owner): a COA test with no result, and an unknown batch size, is taken off — never a blank
+      // 28 Nov (owner): a COA test with no result, and an unknown batch size, is an empty cell — never blocking
       for (const [k] of blockingOf(values)) problems.push(`blank ${k} (${(role.get(k) || {}).role})`);
       for (const want of ["batchNo", "productionDate", "expiryDate"]) {
         const f = fields.find((x) => role.get(x.key)?.role === want);
@@ -272,21 +275,47 @@ async function main() {
     return { pass: coas.length > 0 && !bad.length, detail: bad.length ? bad.join(" · ") : `${coas.length} COAs` };
   });
 
-  // 28 Nov (owner), the COA rule: a test whose result is unknown is taken off (never blank, never "N/A", never
-  // inferred); the table closes up; the certificate stays a normal one; the card lists what was taken off
+  // 28 Nov (owner, second decision), the COA rule: a test whose result is unknown keeps its row and its cell
+  // stays EMPTY (no "N/A", no inference, no row removal, nothing re-flowed); never blocking; the card lists it
   const printedText = async (htmlFileId) => (htmlFileId ? await fileStore.readText(htmlFileId) : "");
   const visible = (html) => flat(String(html).replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " "));
   const PRINTS_NA = /(^|[^A-Za-z])N\s*\/\s*A([^A-Za-z]|$)/i;
   const WATERMARK = /SAMPLE\s*[–-]\s*NOT VALID/i;
-  const REMOVED_LINE = /^اتشال من الشهادة: .+ — مفيش نتيجة\. ابعت النتيجة في سطر وترجع$/;
-  await scenario(15, "COA: an unknown test / batch size is taken off — not blank, not N/A; finalizable; the card lists it in one line", async () => {
+  const EMPTY_LINE = /^نتايج ناقصة: .+ — ابعتها في سطر وتتملى$/;
+  const NOT_APPLICABLE = "not_applicable_oral";
+  // a place's span in the stored page → [start of its content, end of its content] (nested spans counted), or null
+  const spanRange = (html, key) => {
+    const at = html.indexOf(`data-field="${key}"`);
+    if (at < 0) return null;
+    const start = html.indexOf(">", at) + 1;
+    const re = /<\/?span\b[^>]*>/gi;
+    re.lastIndex = start;
+    let depth = 1;
+    for (let m; (m = re.exec(html)); ) {
+      depth += m[0][1] === "/" ? -1 : 1;
+      if (!depth) return [start, m.index];
+    }
+    return null;
+  };
+  // a place's printed text ("" when its cell is empty; null when the page has no such place)
+  const spanText = (html, key) => {
+    const r = spanRange(html, key);
+    return r ? visible(html.slice(r[0], r[1])) : null;
+  };
+  // the page with these places' text taken out
+  const withoutPlaces = (html, keys) =>
+    keys.reduce((h, k) => {
+      const r = spanRange(h, k);
+      return r ? h.slice(0, r[0]) + h.slice(r[1]) : h;
+    }, html);
+  await scenario(15, "COA: an unknown test / batch size keeps its row, its cell empty — not N/A, not inferred; nothing blocks; the card lists it in one line", async () => {
     const coas = await certsOf(ctx.requestId, "COA");
     if (!coas.length) return { pass: false, detail: "no COA drafts" };
     // the card that made these drafts (a drop of the same files may reuse an earlier request's COAs)
     const card = new Map((ctx.views || []).flatMap((v) => v.express?.certificates || []).map((c) => [c.id, c]));
     const madeBy = [...(ctx.views || [])].reverse().find((v) => (v.express?.certificates || []).some((c) => c.type === "COA"));
     const bad = [];
-    let taken = 0;
+    let empty = 0;
     for (const c of coas) {
       const { values, htmlFileId } = await valuesOf(c);
       const fields = await fieldsOf(c.templateVersionId);
@@ -297,52 +326,68 @@ async function main() {
         const r = fieldRole(f);
         if (r.role !== "result" && r.role !== "batchSize") continue;
         const v = values[f.key] || {};
-        const removed = (v.flags || []).includes("row_removed");
+        const flags = v.flags || [];
+        const printed = spanText(html, f.key);
+        if (printed === null) problems.push(`${f.key} not on the page (row taken off?)`);
+        if (flags.includes("row_removed")) problems.push(`${f.key} flagged row_removed`);
         if (!flat(v.value)) {
-          if (!removed) problems.push(`${f.key} empty but printed`);
-          else if (html.includes(`data-field="${f.key}"`)) problems.push(`${f.key} still in the page`);
-          else taken++;
-          if (removed && v.provenance?.rule !== "not_applicable_oral") listed.push(f.key);
-        } else if (removed) problems.push(`${f.key} "${v.value}" has a value but was taken off`);
+          if (!flags.includes("no_result")) problems.push(`${f.key} empty but not flagged no_result [${flags.join(",")}]`);
+          else if (printed) problems.push(`${f.key} prints "${printed}" for an empty value`);
+          else {
+            empty++;
+            listed.push(f.key);
+          }
+        } else {
+          if (flags.includes("no_result")) problems.push(`${f.key} "${v.value}" has a value but is flagged no_result`);
+          if (isNA(v.value) && v.provenance?.rule !== NOT_APPLICABLE && v.origin !== "manual" && v.provenance?.needStatus !== "provided") problems.push(`${f.key} "${v.value}" — N/A for an unknown value`);
+          if (r.role === "result" && (flags.includes("estimated") || v.provenance?.estimated === true)) problems.push(`${f.key} "${v.value}" was inferred`);
+        }
       }
       // the rule's own places never block (other blanks — dates, composition — are #3 / #5's)
       const ruled = blockingOf(values).filter(([k]) => ["result", "batchSize"].includes(fieldRole(fields.find((f) => f.key === k) || {}).role));
       if (ruled.length) problems.push(`blocking: ${ruled.map(([k]) => k).join(", ")}`);
-      if (PRINTS_NA.test(visible(html))) problems.push("prints N/A");
+      const naKeys = Object.entries(values).filter(([, v]) => v?.provenance?.rule === NOT_APPLICABLE).map(([k]) => k);
+      if (PRINTS_NA.test(visible(withoutPlaces(html, naKeys)))) problems.push("prints N/A outside a not-applicable test");
       if (WATERMARK.test(html)) problems.push("watermarked");
-      const line = card.get(c.id)?.removedAr || null;
-      if (listed.length && !REMOVED_LINE.test(line || "")) problems.push(`card line ${line ? `"${line}"` : "MISSING"}`);
-      if (!listed.length && line) problems.push(`card lists "${line}" but nothing was taken off`);
+      const line = card.get(c.id)?.emptyResultsAr || null;
+      if (card.has(c.id)) {
+        if (listed.length && !EMPTY_LINE.test(line || "")) problems.push(`card line ${line ? `"${line}"` : "MISSING"}`);
+        if (!listed.length && line) problems.push(`card lists "${line}" but nothing is empty`);
+      }
       if (problems.length) bad.push(`${who(c)}: ${problems.join(", ")}`);
     }
     const msg = madeBy?.express?.missing?.ar || "";
-    if (taken && !/اتشال من الشهادة/.test(msg)) bad.push("the drop's message doesn't list the rows taken off");
-    const sample = (madeBy?.express?.certificates || []).find((c) => c.removedAr)?.removedAr;
-    return { pass: !bad.length && taken > 0, detail: bad.length ? bad.join(" · ") : `${coas.length} COAs · ${taken} rows taken off · card: "${sample || "—"}"` };
+    if (empty && !/نتايج ناقصة/.test(msg)) bad.push("the drop's message doesn't list the empty results");
+    const sample = (madeBy?.express?.certificates || []).find((c) => c.emptyResultsAr)?.emptyResultsAr;
+    return { pass: !bad.length && empty > 0, detail: bad.length ? bad.join(" · ") : `${coas.length} COAs · ${empty} empty result cells, every row kept · card: "${sample || "—"}"` };
   });
 
-  await scenario(17, "No «N/A» for an unknown value on any certificate; a test the product type doesn't have is taken off", async () => {
+  await scenario(17, "«N/A» only for a test the product type doesn't have (Sterility / Pyrogen on an oral product); never for an unknown value", async () => {
     const all = await certsOf(ctx.requestId);
     const bad = [];
     let notApplicable = 0;
     for (const c of all) {
       const { values, htmlFileId } = await valuesOf(c);
+      const html = await printedText(htmlFileId);
       const problems = [];
       for (const [k, v] of Object.entries(values || {})) {
         if (v?.kind === "group") {
           for (const row of v.rows || []) for (const [ck, cv] of Object.entries(row || {})) if (isNA(cv)) problems.push(`${k}.${ck} "N/A"`);
           continue;
         }
-        if (isNA(v?.value) && v?.origin !== "manual" && v?.provenance?.needStatus !== "provided") problems.push(`${k} "${v.value}"`);
-        if (v?.provenance?.rule === "not_applicable_oral") {
+        if (v?.provenance?.rule === NOT_APPLICABLE) {
           notApplicable++;
-          if (c.certificateType.code === "COA" && !(v.flags || []).includes("row_removed")) problems.push(`${k} not applicable but its row stayed`);
+          if (!isNA(v.value)) problems.push(`${k} not applicable but "${v.value}"`);
+          else if (!isNA(spanText(html, k))) problems.push(`${k} not applicable but the page prints "${spanText(html, k)}"`);
+          continue;
         }
+        if (isNA(v?.value) && v?.origin !== "manual" && v?.provenance?.needStatus !== "provided") problems.push(`${k} "${v.value}"`);
       }
-      if (PRINTS_NA.test(visible(await printedText(htmlFileId)))) problems.push("the page prints N/A");
+      const naKeys = Object.entries(values || {}).filter(([, v]) => v?.provenance?.rule === NOT_APPLICABLE).map(([k]) => k);
+      if (PRINTS_NA.test(visible(withoutPlaces(html, naKeys)))) problems.push("the page prints N/A outside a not-applicable test");
       if (problems.length) bad.push(`${c.certificateType.code} ${who(c)}: ${problems.join(", ")}`);
     }
-    return { pass: all.length > 0 && !bad.length, detail: bad.length ? bad.join(" · ") : `${all.length} certificates · ${notApplicable} not-applicable tests taken off` };
+    return { pass: all.length > 0 && !bad.length, detail: bad.length ? bad.join(" · ") : `${all.length} certificates · ${notApplicable} not-applicable tests print «N/A», no other N/A` };
   });
 
   // a chat answer → its card → the person presses it
@@ -367,7 +412,7 @@ async function main() {
     return { pass, detail: JSON.stringify(got) };
   });
 
-  await scenario(16, "The result given later brings its row back (ADDHEPA after #7)", async () => {
+  await scenario(16, "The result given later fills its empty cell (ADDHEPA after #7)", async () => {
     const c = await coaOf("ADDHEPA");
     if (!c) return { pass: false, detail: "no ADDHEPA COA" };
     const { values, htmlFileId } = await valuesOf(await prisma.certificate.findUnique({ where: { id: c.id } }));
@@ -376,8 +421,8 @@ async function main() {
     const back = fields.filter((f) => ["result", "batchSize"].includes(fieldRole(f).role) && flat(values[f.key]?.value));
     const problems = [];
     for (const f of back) {
-      if ((values[f.key].flags || []).includes("row_removed")) problems.push(`${f.key} still flagged removed`);
-      if (!html.includes(`data-field="${f.key}"`)) problems.push(`${f.key} not in the page`);
+      if ((values[f.key].flags || []).includes("no_result")) problems.push(`${f.key} still flagged no_result`);
+      if (!flat(spanText(html, f.key))) problems.push(`${f.key} not printed in its cell`);
     }
     const ph = fields.find((f) => fieldRole(f).role === "result" && /^ph/i.test(fieldRole(f).test || f.label));
     if (!ph || flat(values[ph.key]?.value) !== "5.2") problems.push(`pH "${ph ? values[ph.key]?.value : "no field"}"`);
@@ -504,18 +549,18 @@ async function main() {
     return { pass, detail: `drafts holding a number: ${draftNumbers} · finals: ${first?.number || "-"} (want ${want1}), ${n2 || "-"} (want ${want2}) · next month COC/COA restart at 1: ${monthly} · the test finals are deleted and the counters put back at the end` };
   });
 
-  await scenario(18, "A COA with rows taken off is a normal certificate: finalizes (number given), no watermark", async () => {
+  await scenario(18, "A COA with empty result cells is a normal certificate: finalizes (number given), no watermark", async () => {
     const coas = await certsOf(ctx.requestId, "COA");
     let pick = null;
     for (const c of coas) {
       if (c.status !== "draft" || /ADDHEPA|H-RESPI/i.test(c.product?.name || "")) continue;
       const { values } = await valuesOf(c);
-      if (!blockingOf(values).length && Object.values(values).some((v) => (v?.flags || []).includes("row_removed"))) {
+      if (!blockingOf(values).length && Object.values(values).some((v) => (v?.flags || []).includes("no_result"))) {
         pick = c;
         break;
       }
     }
-    if (!pick) return { pass: false, detail: "no COA draft with rows taken off and nothing blocking" };
+    if (!pick) return { pass: false, detail: "no COA draft with an empty result and nothing blocking" };
     const fresh = await prisma.certificate.findUnique({ where: { id: pick.id } });
     let error = null;
     try {
@@ -541,6 +586,64 @@ async function main() {
     ];
     const bad = cases.filter(([, got, want]) => got !== want);
     return { pass: !bad.length, detail: cases.map(([t, got, want]) => `${t} → ${got}${got === want ? "" : ` (want ${want})`}`).join(" · ") };
+  });
+
+  // 28 Nov (owner): a COA prints exactly as its source design — signature, table (its height) and footer
+  // untouched. Each COA and its template's prepared design are rendered with every place's text hidden (only
+  // what the design itself draws is left) and compared pixel by pixel in three bands: above the table, the
+  // table (first to last result / specification cell) and below it (signature, footer).
+  const HIDE_PLACES = "<style>[data-field],[data-field] *{visibility:hidden!important}</style>";
+  const hidePlaces = (html) => (/<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${HIDE_PLACES}</head>`) : HIDE_PLACES + html);
+  const DIFF_TOLERANCE = 0.0002; // of a band's pixels (anti-aliasing noise); a moved line or a missing row is far above
+  await scenario(20, "COA design untouched: signature, table and footer render exactly as the source design", async () => {
+    const coas = await certsOf(ctx.requestId, "COA");
+    if (!coas.length) return { pass: false, detail: "no COAs" };
+    const bad = [];
+    const seen = [];
+    for (const c of coas) {
+      const { htmlFileId } = await valuesOf(await prisma.certificate.findUnique({ where: { id: c.id } }));
+      const version = await prisma.templateVersion.findUnique({ where: { id: c.templateVersionId }, select: { preparedFileId: true } });
+      if (!htmlFileId || !version?.preparedFileId) {
+        bad.push(`${who(c)}: ${htmlFileId ? "no prepared design" : "no render"}`);
+        continue;
+      }
+      const [mine, source] = await Promise.all([screenshotPages(hidePlaces(await fileStore.readText(htmlFileId))), screenshotPages(hidePlaces(await fileStore.readText(version.preparedFileId)))]);
+      if (mine.length !== source.length) {
+        bad.push(`${who(c)}: ${mine.length} pages, the design has ${source.length}`);
+        continue;
+      }
+      const fields = await fieldsOf(c.templateVersionId);
+      const tableCells = fields.filter((f) => f.box && (fieldRole(f).role === "result" || /^spec/i.test(f.key)));
+      const problems = [];
+      for (let p = 0; p < mine.length; p++) {
+        const a = PNG.sync.read(Buffer.from(mine[p].png));
+        const b = PNG.sync.read(Buffer.from(source[p].png));
+        if (a.width !== b.width || a.height !== b.height) {
+          problems.push(`page ${p + 1} is ${a.width}×${a.height}, the design ${b.width}×${b.height}`);
+          continue;
+        }
+        const diff = new PNG({ width: a.width, height: a.height });
+        pixelmatch(a.data, b.data, diff.data, a.width, a.height, { threshold: 0.1, includeAA: false });
+        // pixelmatch paints a differing pixel pure red
+        const differs = (x, y) => {
+          const i = (y * a.width + x) * 4;
+          return diff.data[i] === 255 && diff.data[i + 1] === 0 && diff.data[i + 2] === 0;
+        };
+        const onPage = tableCells.filter((f) => (f.page || 1) === p + 1);
+        const top = onPage.length ? Math.max(0, Math.floor(Math.min(...onPage.map((f) => f.box.y))) - 4) : null;
+        const bottom = onPage.length ? Math.min(a.height, Math.ceil(Math.max(...onPage.map((f) => f.box.y + f.box.h))) + 4) : null;
+        const bands = top === null ? [["page", 0, a.height]] : [["header", 0, top], ["table", top, bottom], ["signature + footer", bottom, a.height]];
+        for (const [name, y0, y1] of bands) {
+          let n = 0;
+          for (let y = y0; y < y1; y++) for (let x = 0; x < a.width; x++) if (differs(x, y)) n++;
+          const area = Math.max(1, (y1 - y0) * a.width);
+          if (n / area > DIFF_TOLERANCE) problems.push(`page ${p + 1} ${name}: ${n} px differ (${((n / area) * 100).toFixed(3)} %)`);
+        }
+        if (top !== null) seen.push(`${who(c)} table ${bottom - top} px`);
+      }
+      if (problems.length) bad.push(`${who(c)}: ${problems.join("; ")}`);
+    }
+    return { pass: !bad.length, detail: bad.length ? bad.join(" · ") : `${coas.length} COAs identical to their design outside the places (header, table, signature + footer) · ${seen.slice(0, 3).join(", ")}${seen.length > 3 ? " …" : ""}` };
   });
 
   await scenario(14, "Deep link with another company selected opens and switches company", async () => {
@@ -604,7 +707,7 @@ try {
   console.log("\n════ Certificates — definition of done ════");
   for (const r of results.sort((a, b) => a.n - b.n)) console.log(`${r.pass ? "PASS" : "FAIL"}  #${String(r.n).padStart(2)}  ${r.title}${r.detail ? `\n        ${r.detail}` : ""}`);
   const passed = results.filter((r) => r.pass).length;
-  console.log(`\n${passed} / ${results.length} passed · ${Math.round((Date.now() - t0) / 1000)} s${results.length === 19 ? "" : " (not every scenario ran)"}`);
+  console.log(`\n${passed} / ${results.length} passed · ${Math.round((Date.now() - t0) / 1000)} s${results.length === 20 ? "" : " (not every scenario ran)"}`);
   await prisma.$disconnect();
   process.exit(exitCode);
 }

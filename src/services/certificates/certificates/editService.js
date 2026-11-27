@@ -7,7 +7,7 @@ import * as fileStore from "../storage/fileStore.js";
 import * as renderer from "../engine/rendererClient.js";
 import { enqueueTask, QUEUES } from "../jobs/queues.js";
 import { resolveGroup } from "../generation/valueResolver.js";
-import { loadDesign, certificateContext, countBlocking, emptyFlags, isBlocking, loadBatch, renderDesign, plainFields, groupValue, resolveWithNeed, NUMBER_ON_FINALIZE, engineFlags } from "../generation/batchService.js";
+import { loadDesign, certificateContext, countBlocking, emptyFlags, isBlocking, loadBatch, renderDesign, plainFields, groupValue, resolveWithNeed, NUMBER_ON_FINALIZE, engineFlags, typeCodeOf } from "../generation/batchService.js";
 import { allocateDocNumber } from "../generation/docNumbers.js";
 import { PRINTABLE } from "../dataNeeds/dataNeedsService.js";
 import { getDictionary, pathSynonymMap } from "../dictionary/dataDictionary.js";
@@ -15,7 +15,7 @@ import { MAX_GROUP_ROWS } from "../templates/fieldService.js";
 import { loadCertificate } from "./certificateService.js";
 import { assertReady } from "../templates/readinessService.js";
 import { watermarkHtml, assertNotSample } from "../experiment/experimentMode.js";
-import { applyRemovedRows } from "../labResults/rowRemoval.js";
+import { markEmptyResults } from "../labResults/emptyResults.js";
 
 // Edit, versions, export, finalize (CERTIFICATES_V2_PLAN.md §11). Every
 // change is a NEW CertificateVersion (edits never overwrite, D8); concurrency
@@ -69,7 +69,7 @@ async function renderValues(cert, values) {
     const kept = v.origin === "manual" ? [] : (v.flags || []).filter((x) => x === "format");
     merged[g.key] = { ...v, flags: [...new Set([...kept, ...(out.flags[g.key] || [])])], rowsFit: out.geometry?.[g.key]?.rowsFit ?? null };
   }
-  applyRemovedRows(merged, out.rows); // 28 Nov: a row taken off (no result) — and back once it has one
+  markEmptyResults(plainFields(design), merged, typeCodeOf(design)); // 28 Nov: a COA's empty result — shown, never blocking
   return { values: merged, html: out.html, thumbnail: out.thumbnail };
 }
 

@@ -21,7 +21,7 @@ import { productTableFrom, numberedTable } from "../certificates/templates/produ
 import { partyFields, splitPartyBlock } from "../certificates/templates/partyBlocks.js";
 import { splitNamePack, samePack } from "../certificates/matching/packNormalizer.js";
 import { brandScore } from "../brandMatch.js";
-import { removedKeys, rowName, removedLineAr } from "../certificates/labResults/rowRemoval.js";
+import { emptyResultKeys, rowName, emptyResultsLineAr } from "../certificates/labResults/emptyResults.js";
 
 /**
  * Readiness (26 Nov): an automatic template's places that look variable and that no field
@@ -489,7 +489,11 @@ async function generate(batch, items, ex) {
       const r = await addToRequest(existing.id, companyId, { lines: scope, certificateCodes: types.map((t) => t.code), intakeBatchId: batch.id });
       requestId = existing.id;
       only = { itemIds: r.newItemIds, codes: r.newCodes };
-      if (!r.newItemIds.length && !r.newCodes.length) return { companyId, requestId, invoiceId: requestId, addedToRequest: true, nothingNew: true, ...reused, planned: [], missing: [], missingTypes, inferred: inferredSummary };
+      if (!r.newItemIds.length && !r.newCodes.length) {
+        // nothing new to make: the earlier request's certificates are this drop's (never "0 certificates")
+        const reusedCertificates = await prisma.certificate.count({ where: { invoiceId: requestId, status: { not: "failed" } } });
+        return { companyId, requestId, invoiceId: requestId, addedToRequest: true, nothingNew: true, reusedCertificates, ...reused, planned: [], missing: [], missingTypes, inferred: inferredSummary };
+      }
     } else {
       const req = await createRequest({ companyId, userId, lines: scope, certificateCodes: types.map((t) => t.code), meta: { conversationId: batch.conversationId || null, intakeBatchIds: [batch.id], express: { intakeBatchId: batch.id } }, reviewed: true });
       requestId = req.request.id;
@@ -552,8 +556,16 @@ export function expressSteps(batch, items, ex) {
       ...(!active ? { fix: canMake ? "make_templates" : tpl.length ? "open_templates" : null } : {}),
     });
   }
-  const notMade = ex.notMade || (certs ? [] : notMadeTypes(ex.requestedTypes));
-  if (ex.stage === "done") {
+  // the same files again (or nothing new in this conversation): the earlier request is reused — said so, with
+  // its link, never "0 certificates — no active template" (28 Nov: said while the templates were active)
+  const reusedRequest = g.nothingNew && g.requestId ? { link: `/certificates/requests/${g.requestId}`, certificates: g.reusedCertificates ?? null } : null;
+  const notMade = reusedRequest ? [] : ex.notMade || (certs ? [] : notMadeTypes(ex.requestedTypes));
+  if (ex.stage === "done" && reusedRequest) {
+    const n = reusedRequest.certificates;
+    const earlier = g.sameFiles ? "نفس الملفات اتبعتت قبل كده" : "مفيش حاجة جديدة في الملفات دي";
+    const earlierEn = g.sameFiles ? "The same files were sent before" : "Nothing new in these files";
+    steps.push({ key: "certificates", status: "ok", link: reusedRequest.link, ar: `${earlier} — استخدمنا الطلب اللي اتعمل قبلها${n ? ` (${n} شهادة)` : ""}، افتحه`, en: `${earlierEn} — the earlier request was reused${n ? ` (${n} certificates)` : ""}; open it` });
+  } else if (ex.stage === "done") {
     const why = g.problemCode ? PROBLEM_AR[g.problemCode] : !certs ? PROBLEM_AR.no_templates : null;
     const fix = !certs ? (g.problemCode === "no_products" ? "add_products" : g.problemCode === "template_not_ready" ? "open_templates" : canMake ? "make_templates" : "open_templates") : null;
     for (const n of notMade) steps.push({ key: `not_made_${n.code}`, status: "warn", ar: n.ar, en: n.en });
@@ -565,6 +577,7 @@ export function expressSteps(batch, items, ex) {
   const summary =
     ex.stage === "done" && !certs && notMade.length
       ? { ok: false, ar: notMade.map((n) => n.ar).join(" · "), en: notMade.map((n) => n.en).join(" · ") }
+      : ex.stage === "done" && reusedRequest ? { ok: true, ar: last.ar, en: last.en, link: reusedRequest.link }
       : ex.stage === "done" ? { ok: certs > 0, ar: certs ? last.ar : `${last.ar}${last.fix ? ` — ${FIX_AR[last.fix]}` : ""}`, en: last.en } : null;
   return { steps: steps.map((s) => ({ ...s, ok: s.status === "ok", ...(s.fix ? { fixAr: FIX_AR[s.fix] } : {}) })), summary };
 }
@@ -613,9 +626,9 @@ async function collect(batch, ex) {
     const labels = new Map((await prisma.templateField.findMany({ where: { versionId: c.templateVersionId }, select: { key: true, label: true } })).map((f) => [f.key, f]));
     const blanks = [...new Set(Object.entries(v?.values || {}).filter(([, x]) => (x?.flags || []).some(isBlocking)).map(([k]) => fieldLabelAr(labels.get(k) || { key: k })))];
     const products = c.product ? [c.product.name] : c.items.map((i) => i.invoiceItem?.product?.name).filter(Boolean);
-    // 28 Nov (owner): a COA's tests with no result are taken off — the card says which, in one line
-    const removed = removedKeys(v?.values).filter((k) => v.values[k]?.provenance?.rule !== "not_applicable_oral").map((k) => rowName(labels.get(k) || { key: k }));
-    list.push({ id: c.id, type: c.certificateType.code, products, status: c.status, error: c.error, blanks, removed, removedAr: removedLineAr(removed), ...(c.isExperimentSample ? { experiment: true } : {}) });
+    // 28 Nov (owner): a COA's results nobody gave stay empty cells — the card says which, in one line
+    const emptyResults = emptyResultKeys(v?.values).map((k) => rowName(labels.get(k) || { key: k }));
+    list.push({ id: c.id, type: c.certificateType.code, products, status: c.status, error: c.error, blanks, emptyResults, emptyResultsAr: emptyResultsLineAr(emptyResults), ...(c.isExperimentSample ? { experiment: true } : {}) });
     await record(batch.id, "certificate", { id: c.id, name: `${c.certificateType.code} — ${products.join(", ")}` }, c.companyId);
   }
   ex.certificates = list;
@@ -637,7 +650,10 @@ async function collect(batch, ex) {
   // until it passes its check — "FSC template isn't ready yet — no FSC was made")
   const made = new Set(list.map((c) => c.type));
   ex.notMade = notMadeTypes(ex.requestedTypes, made);
-  ex.replyAr = [`قريت ${files} ملف`, `شركة ${company?.name || "—"}`, `${products.size} منتج`, `${ready} شهادة جاهزة`, missing.some((m) => m.items.length) ? `ناقص: ${missing.reduce((n, m) => n + m.items.length, 0)} خانة في ${missing.filter((m) => m.items.length).length} شهادة` : "مفيش حاجة ناقصة", ...ex.notMade.map((n) => n.ar)].join(" — ");
+  // a COA's empty results never block, but the line never says "nothing missing" while they're empty
+  const emptyIn = missing.filter((m) => m.empty?.length).length;
+  const gaps = [...(missing.some((m) => m.items.length) ? [`ناقص: ${missing.reduce((n, m) => n + m.items.length, 0)} خانة في ${missing.filter((m) => m.items.length).length} شهادة`] : []), ...(emptyIn ? [`نتايج ناقصة في ${emptyIn} شهادة`] : [])];
+  ex.replyAr = [`قريت ${files} ملف`, `شركة ${company?.name || "—"}`, `${products.size} منتج`, `${ready} شهادة جاهزة`, ...(gaps.length ? gaps : ["مفيش حاجة ناقصة"]), ...ex.notMade.map((n) => n.ar)].join(" — ");
   return true;
 }
 

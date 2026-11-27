@@ -23,7 +23,7 @@ import { loadProfiles, profileValue, rememberValue, profileAllowed } from "./pro
 import { publicAiError } from "../../ai/aiErrorMessage.js";
 import { loadBatchResults, batchValue, reusedProvenance, rememberBatchResult, batchOf } from "../labResults/batchResults.js";
 import { productFingerprint, knownEmpty, isKnownEmpty, rememberEmpty } from "./negativeCache.js";
-import { removesRows, isRemovableRow } from "../labResults/rowRemoval.js";
+import { leavesResultsEmpty, isResultPlace } from "../labResults/emptyResults.js";
 
 // The certificate data check (plan.md §6.1, §6.2; Phase A2).
 //   plan (templateSelector) × each template field → one CertificateDataNeed:
@@ -229,9 +229,9 @@ async function computeCode(invoice, ctx) {
     const versionFields = ctx.fields.get(entry.templateVersionId) || [];
     const entryRows = new Map(); // fieldKey → this entry's row
     for (const rawField of [...versionFields.filter((f) => !f.showSpecInstead), ...versionFields.filter((f) => f.showSpecInstead)]) {
-      // 28 Nov (owner), COA: a test with no result (or an unknown batch size) is taken off the certificate —
+      // 28 Nov (owner), COA: a test with no result (or an unknown batch size) stays an empty cell —
       // it is still asked, but never stops generation or finalize
-      const field = rawField.required && removesRows(entry.typeCode) && isRemovableRow(rawField) ? { ...rawField, required: false } : rawField;
+      const field = rawField.required && leavesResultsEmpty(entry.typeCode) && isResultPlace(rawField) ? { ...rawField, required: false } : rawField;
       const key = `${entry.planKey}|${field.key}`;
       keep.add(key);
       const r = guardProtected(field, resolveField(field, rctx), item?.product);

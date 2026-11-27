@@ -1,12 +1,12 @@
-// 28 Nov (owner), the COA rule (pure, no stack needed):
-//   1 a COA test whose result is unknown — and an unknown batch size — is taken off, never printed blank;
-//     a value brings its row back; other types are never touched
-//   2 "N/A" is never printed for an unknown value; a test the product type doesn't have is empty on purpose
-//   3 the card's one line, and the drafts' message, list what was taken off
+// 28 Nov (owner, second decision), the COA rule (pure, no stack needed):
+//   1 a COA test whose result is unknown — and an unknown batch size — keeps its row, its cell EMPTY and
+//     flagged no_result (never blocking); a value clears the flag; other types are never touched
+//   2 "N/A" is never printed for an unknown value; only a test the product type doesn't have prints it
+//   3 the card's one line, and the drafts' message, list the empty results
 //   4 experiment mode: a batch size is pack × quantity, never the count with a volume unit
 import { makeAssert } from "./helpers.js";
-import { rowsToRemove, applyRemovedRows, removedKeys, removedLineAr, rowName, ROW_REMOVED } from "../../src/services/certificates/labResults/rowRemoval.js";
-import { resolveWithNeed, emptyOnPurpose, isNA } from "../../src/services/certificates/generation/batchService.js";
+import { markEmptyResults, emptyResultKeys, emptyResultsLineAr, rowName, NO_RESULT } from "../../src/services/certificates/labResults/emptyResults.js";
+import { resolveWithNeed, isNA } from "../../src/services/certificates/generation/batchService.js";
 import { missingMessageAr } from "../../src/services/certificates/generation/batchAnswer.js";
 import { batchFacts, guardBatchSize, isBatchSize } from "../../src/services/certificates/experiment/experimentFill.js";
 
@@ -20,19 +20,20 @@ const F = [
   { key: "result_assay", label: "Assay result", isLabResult: true, required: true },
   { key: "result_appearance", label: "Appearance result", isLabResult: true },
 ];
-const vals = (o) => Object.fromEntries(F.map((f) => [f.key, { value: o[f.key] ?? "" }]));
+const vals = (o) => Object.fromEntries(F.map((f) => [f.key, { value: o[f.key] ?? "", flags: f.required ? ["missing"] : ["empty_optional"] }]));
 
-console.log("1 · rows taken off");
-assert("COA: unknown results and batch size go; known ones and the batch number stay", JSON.stringify(rowsToRemove(F, vals({ result_assay: "99%", batch_number: "B1" }), "COA")) === JSON.stringify(["batch_size", "result_ph", "result_appearance"]));
-assert("a stored value object or a bare string reads the same", rowsToRemove(F, { ...vals({}), result_ph: "5.2" }, "COA").includes("result_ph") === false);
-assert("a COC / HC never loses a row", rowsToRemove(F, vals({}), "COC").length === 0 && rowsToRemove(F, vals({}), "HC").length === 0);
-const stored = { result_ph: { value: "", flags: ["missing"] }, spec_ph: { value: "4.0-6.5", flags: [] }, result_assay: { value: "99%", flags: [] } };
-applyRemovedRows(stored, { removed: { result_ph: ["result_ph", "spec_ph"] } });
-assert("the removed value is flagged row_removed (never missing → never blocking)", stored.result_ph.flags.includes(ROW_REMOVED) && !stored.result_ph.flags.includes("missing"), stored.result_ph.flags);
-assert("its specification went with it", stored.spec_ph.removedWith === "result_ph" && stored.spec_ph.flags.includes(ROW_REMOVED));
-assert("removedKeys lists the test, not its specification", JSON.stringify(removedKeys(stored)) === JSON.stringify(["result_ph"]));
-applyRemovedRows(stored, { removed: {} });
-assert("re-rendered with a value: the specification's link is cleared", !("removedWith" in stored.spec_ph));
+console.log("1 · empty cells, never blocking");
+const coa = vals({ result_assay: "99%", batch_number: "B1" });
+assert("COA: unknown results and batch size are marked; known ones and the batch number aren't", JSON.stringify(markEmptyResults(F, coa, "COA")) === JSON.stringify(["batch_size", "result_ph", "result_appearance"]));
+assert("an empty result is no_result, never missing (never blocking), still empty", coa.result_ph.value === "" && coa.result_ph.flags.includes(NO_RESULT) && !coa.result_ph.flags.includes("missing") && !coa.result_appearance.flags.includes("empty_optional"), coa.result_ph);
+assert("the batch number (not a result place) is untouched", JSON.stringify(coa.batch_number.flags) === JSON.stringify(["missing"]));
+assert("its specification is untouched", JSON.stringify(coa.spec_ph.flags) === JSON.stringify(["empty_optional"]));
+assert("emptyResultKeys lists them", JSON.stringify(emptyResultKeys(coa)) === JSON.stringify(["batch_size", "result_ph", "result_appearance"]));
+coa.result_ph.value = "5.2";
+markEmptyResults(F, coa, "COA");
+assert("given later: the flag goes", !coa.result_ph.flags.includes(NO_RESULT));
+const coc = vals({});
+assert("a COC / HC is never touched", markEmptyResults(F, coc, "COC").length === 0 && coc.result_ph.flags.includes("missing") && markEmptyResults(F, vals({}), "HC").length === 0);
 
 console.log("2 · never N/A");
 assert("N/A, n/a, N.A., Not applicable, غير متاح read as N/A", ["N/A", "n/a", "N.A.", "Not applicable", "غير متاح"].every(isNA));
@@ -40,7 +41,9 @@ assert("Complies, NA-free text, empty are not", !isNA("Complies") && !isNA("Nana
 const oral = { name: "H-DURIN", physicalForm: "LIQUID", productType: "Supplement" };
 const ster = { key: "result_sterility", label: "Sterility result", isLabResult: true, required: true, source: { kind: "static", value: "" } };
 const r1 = resolveWithNeed(ster, { product: oral, typeCode: "COA" }, null);
-assert("Sterility on an oral product: empty (never \"N/A\"), empty on purpose", r1.value === "" && r1.provenance?.rule === "not_applicable_oral" && emptyOnPurpose(r1), r1);
+assert("Sterility on an oral product: \"N/A\" by rule — the only N/A printed", r1.value === "N/A" && r1.provenance?.rule === "not_applicable_oral" && !r1.flags.includes("missing"), r1);
+const inj = resolveWithNeed(ster, { product: { name: "ADDOXY", productType: "Injectable solution" }, typeCode: "COA" }, null);
+assert("…an injectable's Sterility is never N/A", inj.value === "" && inj.provenance?.rule !== "not_applicable_oral", inj);
 const naField = { key: "result_ph", label: "pH result", isLabResult: true, required: true, source: { kind: "static", value: "N/A" } };
 const reg = { key: "reg_no", label: "Registration No.", required: true, source: { kind: "product", path: "registrationNumber" } };
 const r2 = resolveWithNeed(reg, { product: { registrationNumber: "N/A" }, typeCode: "COC" }, null);
@@ -52,10 +55,10 @@ assert("the AI's \"N/A\" doesn't", r4.value === "");
 
 console.log("3 · the one line");
 assert("rowName drops «result»", rowName({ label: "pH result" }) === "pH" && rowName({ label: "Assay Result" }) === "Assay");
-assert("the card's line", removedLineAr(["pH", "Assay", "pH"]) === "اتشال من الشهادة: pH، Assay — مفيش نتيجة. ابعت النتيجة في سطر وترجع");
-assert("nothing taken off → no line", removedLineAr([]) === null);
-const msg = missingMessageAr([{ certificateId: "c", product: "ADDHEPA", code: "COA", items: [], removed: [{ name: "pH" }, { name: "Assay" }] }]);
-assert("the drafts' message lists it per product, even with nothing blocking", msg === "• ADDHEPA (COA): اتشال من الشهادة: pH، Assay — مفيش نتيجة. ابعت النتيجة في سطر وترجع", msg);
+assert("the card's line", emptyResultsLineAr(["pH", "Assay", "pH"]) === "نتايج ناقصة: pH، Assay — ابعتها في سطر وتتملى");
+assert("nothing empty → no line", emptyResultsLineAr([]) === null);
+const msg = missingMessageAr([{ certificateId: "c", product: "ADDHEPA", code: "COA", items: [], empty: [{ name: "pH" }, { name: "Assay" }] }]);
+assert("the drafts' message lists it per product, even with nothing blocking", msg === "• ADDHEPA (COA): نتايج ناقصة: pH، Assay — ابعتها في سطر وتتملى", msg);
 
 console.log("4 · experiment batch size");
 const f = batchFacts({ quantity: 2400, packing: "100 mL" });

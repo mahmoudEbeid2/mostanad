@@ -15,7 +15,7 @@ import { isProtected } from "../inference/policy.js";
 import { experimentFor, watermarkHtml, audit as experimentAudit } from "../experiment/experimentMode.js";
 import { experimentFill } from "../experiment/experimentFill.js";
 import { notApplicable } from "../labResults/applicability.js";
-import { rowsToRemove, removesRows, applyRemovedRows } from "../labResults/rowRemoval.js";
+import { leavesResultsEmpty, markEmptyResults } from "../labResults/emptyResults.js";
 
 // Generation (CERTIFICATES_V2_PLAN.md §10): invoice (ready) → frozen plan →
 // CertificateBatch + Certificate/CertificateItem rows in ONE transaction →
@@ -175,9 +175,7 @@ export function renderDesign(design, values, { label, thumbnailScale = null } = 
   const groups = (design.groups || []).filter((g) => g.geometry).map((g) => groupFillDef(g, design.fields));
   const flat = Object.fromEntries(fields.map((f) => [f.key, values[f.key]?.value ?? ""]));
   for (const g of design.groups || []) flat[g.key] = values[g.key]?.rows ?? [];
-  // 28 Nov (owner), COA: a test with no result — and an unknown batch size — is taken off, never printed blank
-  const remove = rowsToRemove(fields, values, typeCodeOf(design));
-  return renderFilled(design.html, fields.map(fillDef), flat, { fontCoverage: design.version.fontCoverage, fontFallbacks: design.version.fontFallbacks, label, thumbnailScale, groups, remove });
+  return renderFilled(design.html, fields.map(fillDef), flat, { fontCoverage: design.version.fontCoverage, fontFallbacks: design.version.fontFallbacks, label, thumbnailScale, groups });
 }
 export const typeCodeOf = (design) => design?.version?.template?.certificateType?.code || null;
 
@@ -264,8 +262,9 @@ export function guardSample(field, r) {
 export const isNA = (v) => /^\s*(n\s*\/\s*a|n\.a\.?|not\s+applicable|غير\s+(متاح|متوفر|منطبق)|لا\s+ينطبق)\s*$/i.test(String(v ?? ""));
 export function resolveWithNeed(field, ctx, need) {
   const r = resolveValue(field, ctx, need);
-  if (!isNA(r.value) || (r.origin === "data_check" && need?.status === "provided")) return r;
-  return { ...r, value: "", resolved: "", flags: [...new Set([...(r.flags || []).filter((f) => f !== "empty_optional"), ...(field.required && !removesRows(ctx.typeCode) ? ["missing"] : emptyFlags(field, ""))])], provenance: { ...(r.provenance || {}), droppedNA: true } };
+  // …except a test the product type doesn't have (Sterility / Pyrogen on an oral product): N/A by rule
+  if (!isNA(r.value) || (r.origin === "data_check" && need?.status === "provided") || r.provenance?.rule === NOT_APPLICABLE) return r;
+  return { ...r, value: "", resolved: "", flags: [...new Set([...(r.flags || []).filter((f) => f !== "empty_optional"), ...(field.required && !leavesResultsEmpty(ctx.typeCode) ? ["missing"] : emptyFlags(field, ""))])], provenance: { ...(r.provenance || {}), droppedNA: true } };
 }
 function resolveValue(field, ctx, need) {
   if (need && need.value !== null && need.value !== undefined) {
@@ -275,9 +274,9 @@ function resolveValue(field, ctx, need) {
   }
   if (field.source?.kind === "docnumber" && !ctx.docNumber && ctx.docNumberOnFinalize !== false) return { value: "", resolved: "", flags: [NUMBER_ON_FINALIZE], origin: "auto", provenance: { kind: "rule", rule: NUMBER_ON_FINALIZE } };
   // Sterility / Pyrogen on an oral product: not applicable by rule, shown with why — never asked every time
-  // (27 Nov QA). 28 Nov (owner): never printed as "N/A" — empty on purpose, and on a COA its row goes
+  // (27 Nov QA). The only "N/A" printed: not applicable by the product's type (28 Nov, owner)
   const na = notApplicable(field, ctx.product);
-  if (na) return { value: "", resolved: "", flags: [], origin: "auto", provenance: { kind: "rule", rule: NOT_APPLICABLE, basis: na.basis } };
+  if (na) return { value: na.value, resolved: na.value, flags: [], origin: "auto", provenance: { kind: "rule", rule: NOT_APPLICABLE, basis: na.basis } };
   const r = resolveField(field, ctx);
   const out = { value: r.value, resolved: r.resolved, flags: [...(r.flags || []), ...emptyFlags(field, r.value)], origin: "auto", ...(r.via ? { provenance: { kind: "path", path: r.via, via: "synonym" } } : {}) };
   // 28 Nov: where a product value came from travels with it — a file (the source chip: file, page,
@@ -377,7 +376,8 @@ export async function renderInitialVersion(cert, base, caches) {
     ])
   );
   for (const g of design.groups) values[g.key] = groupValue(g, resolvedGroups[g.key], out);
-  applyRemovedRows(values, out.rows);
+  // 28 Nov (owner), COA: a result / batch size nobody gave stays an empty cell — shown, never blocking
+  markEmptyResults(plainFields(design), values, typeCodeOf(design));
   const html = await fileStore.putFile({ companyId: cert.companyId, kind: "certificate_html", buffer: Buffer.from(experiment.on ? watermarkHtml(out.html) : out.html, "utf8"), mimeType: "text/html" });
   const thumb = out.thumbnail ? await fileStore.putFile({ companyId: cert.companyId, kind: "certificate_thumb", buffer: out.thumbnail, mimeType: "image/png" }) : null;
   const [, updated] = await prisma.$transaction([
