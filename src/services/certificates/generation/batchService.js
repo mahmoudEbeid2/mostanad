@@ -16,6 +16,7 @@ import { experimentFor, watermarkHtml, audit as experimentAudit } from "../exper
 import { experimentFill } from "../experiment/experimentFill.js";
 import { notApplicable } from "../labResults/applicability.js";
 import { leavesResultsEmpty, markEmptyResults } from "../labResults/emptyResults.js";
+import { basisShortForm } from "./basisShortForm.js";
 
 // Generation (CERTIFICATES_V2_PLAN.md §10): invoice (ready) → frozen plan →
 // CertificateBatch + Certificate/CertificateItem rows in ONE transaction →
@@ -261,7 +262,7 @@ export function guardSample(field, r) {
 // 28 Nov (owner): "N/A" is never printed for a value nobody knows — only a person's own answer may say it
 export const isNA = (v) => /^\s*(n\s*\/\s*a|n\.a\.?|not\s+applicable|غير\s+(متاح|متوفر|منطبق)|لا\s+ينطبق)\s*$/i.test(String(v ?? ""));
 export function resolveWithNeed(field, ctx, need) {
-  const r = resolveValue(field, ctx, need);
+  const r = coaBasis(field, ctx, resolveValue(field, ctx, need));
   // …except a test the product type doesn't have (Sterility / Pyrogen on an oral product): N/A by rule
   if (!isNA(r.value) || (r.origin === "data_check" && need?.status === "provided") || r.provenance?.rule === NOT_APPLICABLE) return r;
   return { ...r, value: "", resolved: "", flags: [...new Set([...(r.flags || []).filter((f) => f !== "empty_optional"), ...(field.required && !leavesResultsEmpty(ctx.typeCode) ? ["missing"] : emptyFlags(field, ""))])], provenance: { ...(r.provenance || {}), droppedNA: true } };
@@ -306,6 +307,13 @@ const isNumberPlace = (f) => f.source?.kind === "docnumber" || /\b(certificate|c
 export const NOT_APPLICABLE = "not_applicable_oral";
 export const emptyOnPurpose = (v) => !String(v?.value ?? "").trim() && ((v?.flags || []).includes(NUMBER_ON_FINALIZE) || [NUMBER_ON_FINALIZE, "no_basis_on_source", NOT_APPLICABLE].includes(v?.provenance?.rule));
 export const engineFlags = (v, flags = []) => (emptyOnPurpose(v) ? (flags || []).filter((f) => f !== "missing") : flags || []);
+// 27 Nov (owner): a COA's "Analysis" cell prints the basis in the source's short form ("Constituents
+// (per Litre)"), never the COC's whole line — that crossed into the Specifications column
+function coaBasis(field, ctx, r) {
+  if (String(ctx.typeCode || "").toUpperCase() !== "COA" || !isBasisField(field) || !String(r.value ?? "").trim()) return r;
+  const value = basisShortForm(String(r.value), field.sampleValue);
+  return value === r.value ? r : { ...r, value };
+}
 const isBasisField = (field) => field.role === "composition_basis" || (field.source?.kind === "product" && field.source.path === "compositionBasis");
 
 /** Renders version 1 of one certificate. Idempotent: a certificate that already has v1 is left alone. */

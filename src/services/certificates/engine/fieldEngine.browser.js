@@ -1561,7 +1561,7 @@
           const raw = rows[i][def.key];
           const value = raw === null || raw === undefined ? "" : String(raw);
           setFieldText(s, value, def, plan);
-          const res = layoutField(s, def);
+          const res = await fitCell(s, def, layoutField(s, def));
           for (const f of res.flags) flags.add(f);
           for (const f of glyphFlags(value, def, coverage, plan)) flags.add(f);
         }
@@ -1745,7 +1745,7 @@
       const value = raw === null || raw === undefined ? "" : String(raw);
       setFieldText(span, value, def, plan);
       if (!value.trim() && def.dropColonWhenEmpty) dropFollowingColon(span);
-      const res = layoutField(span, def);
+      const res = await fitCell(span, def, layoutField(span, def));
       list.push(...res.flags, ...glyphFlags(value, def, coverage, plan));
       if (!value && def.required) list.push("missing");
       flags[def.key] = list;
@@ -1784,6 +1784,150 @@
     return out;
   }
 
+  // ── cell borders (27 Nov, owner: text never crosses a cell border) ───────────
+  // A border is a vertical rule the page's background draws through a text's row, read from the
+  // background's pixels (PNG or SVG alike): a thin column inked from just above the text to just
+  // below it (the design's text is HTML, never in the background). A value that would cross one is
+  // shrunk (to 80 %), then wrapped inside its cell; one that still doesn't fit is `overflow`.
+  const CELL_SCALE = 2; // background samples per CSS px
+  const CELL_PAD = 1; // px kept free inside a border
+  const cellInks = new WeakMap(); // pageEl → { ink, W, H, x, y } | null
+
+  async function cellInk(pageEl) {
+    if (cellInks.has(pageEl)) return cellInks.get(pageEl);
+    const img = Array.from(pageEl.querySelectorAll("img")).find((i) => /\bb[fi]\b/.test(i.className) || svgImages(pageEl).includes(i));
+    let out = null;
+    if (img) {
+      if (!img.complete) await img.decode().catch(() => {});
+      const r = relRect(img.getBoundingClientRect(), pageEl);
+      const W = Math.round(r.w * CELL_SCALE);
+      const H = Math.round(r.h * CELL_SCALE);
+      if (W && H) {
+        const canvas = document.createElement("canvas");
+        canvas.width = W;
+        canvas.height = H;
+        const g = canvas.getContext("2d", { willReadFrequently: true });
+        g.fillStyle = "#fff";
+        g.fillRect(0, 0, W, H);
+        try {
+          g.drawImage(img, 0, 0, W, H);
+          const d = g.getImageData(0, 0, W, H).data;
+          const ink = new Uint8Array(W * H);
+          for (let i = 0; i < W * H; i++) ink[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2] < 228 ? 1 : 0;
+          out = { ink, W, H, x: r.x, y: r.y };
+        } catch {
+          out = null; // an unreadable (tainted) background: its borders are unknown, the text limits stay
+        }
+      }
+    }
+    cellInks.set(pageEl, out);
+    return out;
+  }
+
+  // the vertical rules through a row (page px: { y, h }) → [x] left to right
+  function bordersThrough(m, row) {
+    const y0 = Math.max(0, Math.round((row.y - m.y) * CELL_SCALE) - 1);
+    const y1 = Math.min(m.H - 1, Math.round((row.y + row.h - m.y) * CELL_SCALE) + 1);
+    if (y1 - y0 < 4) return [];
+    const runs = [];
+    for (let X = 0; X < m.W; X++) {
+      let inked = true;
+      for (let Y = y0; Y <= y1 && inked; Y++) if (!m.ink[Y * m.W + X]) inked = false;
+      if (!inked) continue;
+      const last = runs[runs.length - 1];
+      if (last && X - last.end <= 1) last.end = X;
+      else runs.push({ start: X, end: X });
+    }
+    // a rule is thin; a filled block (a shaded cell) is no border
+    return runs.filter((r) => r.end - r.start <= 3 * CELL_SCALE).map((r) => round(m.x + (r.start + r.end + 1) / 2 / CELL_SCALE));
+  }
+
+  // a horizontal rule through the middle of a text rect (a row's bottom a wrapped value ran past) → y | null
+  function ruleAcross(m, r) {
+    const X0 = Math.max(0, Math.round((r.x - m.x) * CELL_SCALE));
+    const X1 = Math.min(m.W - 1, Math.round((r.x + r.w - m.x) * CELL_SCALE));
+    if (X1 - X0 < 6) return null;
+    for (let Y = Math.max(0, Math.round((r.y + r.h * 0.25 - m.y) * CELL_SCALE)); Y <= Math.min(m.H - 1, Math.round((r.y + r.h * 0.75 - m.y) * CELL_SCALE)); Y++) {
+      let run = 0;
+      let best = 0;
+      for (let X = X0; X <= X1; X++) best = Math.max(best, (run = m.ink[Y * m.W + X] ? run + 1 : 0));
+      if (best >= 0.8 * (X1 - X0 + 1)) return round(m.y + Y / CELL_SCALE);
+    }
+    return null;
+  }
+
+  // the cell a field's design box sits in → { minX, maxX } (page px; ±Infinity: no border that side)
+  function cellOf(m, box) {
+    const xs = bordersThrough(m, box);
+    const left = Math.max(-Infinity, ...xs.filter((x) => x <= box.x + TOL));
+    const right = Math.min(Infinity, ...xs.filter((x) => x >= box.x + box.w - TOL));
+    return { minX: left + CELL_PAD, maxX: right - CELL_PAD };
+  }
+
+  // the field's text rects (one per printed line), page px
+  function lineRects(span, pageEl) {
+    const r = document.createRange();
+    r.selectNodeContents(span);
+    return Array.from(r.getClientRects()).filter((x) => x.width >= 0.01 && x.height >= 0.01).map((x) => relRect(x, pageEl));
+  }
+
+  // what a field's text crosses on its page: a border through its row or its line, or another text → [why]
+  function crossings(span, pageEl, m) {
+    const out = [];
+    const others = visibleRuns(pageEl, span);
+    for (const r of lineRects(span, pageEl)) {
+      for (const x of m ? bordersThrough(m, r) : []) if (x > r.x + CELL_PAD && x < r.x + r.w - CELL_PAD) out.push(`border at x=${x}`);
+      const y = m ? ruleAcross(m, r) : null;
+      if (y !== null) out.push(`border at y=${y}`);
+      for (const o of others) {
+        const ox = Math.min(r.x + r.w, o.rect.x + o.rect.w) - Math.max(r.x, o.rect.x);
+        const oy = Math.min(r.y + r.h, o.rect.y + o.rect.h) - Math.max(r.y, o.rect.y);
+        if (ox > 1 && oy > Math.min(r.h, o.rect.h) * 0.3) out.push(`text "${o.node.data.trim().slice(0, 24)}"`);
+      }
+    }
+    return [...new Set(out)];
+  }
+
+  // a value crossing its cell's border: shrunk to fit, else wrapped inside the cell → layoutField's result
+  async function fitCell(span, def, res) {
+    if (!span.textContent.trim() || !def.box || def.cellFit === false) return res; // cellFit false: a natural-width measure
+    const pageEl = pageOf(span);
+    const m = await cellInk(pageEl);
+    if (!m) return res;
+    // the row its text is on now (a group's row i sits below the design's row 0), as the check reads it
+    const at = lineRects(span, pageEl)[0] || relRect(span.getBoundingClientRect(), pageEl);
+    const cell = cellOf(m, { ...def.box, y: at.y, h: at.h });
+    if (fits(res.extent, cell)) return res;
+    const limits = { minX: Math.max(cell.minX, def.limits?.minX ?? -Infinity), maxX: Math.min(cell.maxX, def.limits?.maxX ?? Infinity) };
+    const shrunk = layoutField(span, { ...def, limits });
+    if (!shrunk.flags.includes("overflow") || !Number.isFinite(cell.maxX)) return shrunk;
+    // wrapped inside the cell at the design's size: the block starts where the value does (the cell's
+    // left for a centered / right value) and is as wide as the cell; the rest of the line stays put
+    const x0 = def.align === "left" || !Number.isFinite(cell.minX) ? def.box.x : cell.minX;
+    const wPx = cell.maxX - x0;
+    const ml = (x0 - def.box.x) / def.scale;
+    Object.assign(span.style, { fontSize: "", display: "inline-block", whiteSpace: "normal", verticalAlign: "top", textAlign: def.align || "left", width: `${(wPx / def.scale).toFixed(4)}px`, marginLeft: `${ml.toFixed(4)}px`, marginRight: `${(def.box.w / def.scale - wPx / def.scale - ml).toFixed(4)}px` });
+    const rects = lineRects(span, pageEl);
+    if (rects.length > 1 && !crossings(span, pageEl, m).length) return { flags: ["wrapped"], fontScale: 1, extent: { x0: round(Math.min(...rects.map((r) => r.x))), x1: round(Math.max(...rects.map((r) => r.x + r.w))) } };
+    // no room for it in the cell: back to one line, flagged `overflow` (blocking)
+    Object.assign(span.style, { display: "", whiteSpace: "", verticalAlign: "", textAlign: "", width: "" });
+    return layoutField(span, { ...def, limits });
+  }
+
+  // every filled field and group cell of a rendered certificate that crosses a cell border or another
+  // text (the acceptance's check, 27 Nov) → [{ key, page, text, why: [..] }]
+  async function cellCrossings() {
+    const out = [];
+    for (const span of document.querySelectorAll("[data-field],[data-group-cell]")) {
+      const text = span.textContent.trim();
+      const pageEl = text ? pageOf(span) : null;
+      if (!pageEl) continue;
+      const why = crossings(span, pageEl, await cellInk(pageEl));
+      if (why.length) out.push({ key: span.getAttribute("data-field") || span.getAttribute("data-group-cell"), page: pageNo(pageEl), text: text.slice(0, 60), why });
+    }
+    return out;
+  }
+
   // ── serialize (D9, §7.7) ─────────────────────────────────────────────────────
   function serialize() {
     const clone = document.documentElement.cloneNode(true);
@@ -1811,6 +1955,7 @@
     inspectGroups,
     removeGroupPlaceholders,
     addColumnKerns,
+    cellCrossings,
     backgroundUnits,
     hasSvgBackground: () => pageEls().some(pageHasSvgBackground),
     TOL,

@@ -98,6 +98,7 @@ const withFontBytes = async (opts) => {
 export const prepareRoundTrip = async (html, opts) => call("/v1/prepare-roundtrip", { html, ...(await withFontBytes(opts)) });
 export const fill = async (html, opts) => call("/v1/fill", { html, ...(await withFontBytes(opts)) });
 export const inspect = (html, opts) => call("/v1/inspect", { html, ...opts });
+export const cellCrossings = (html) => call("/v1/cell-crossings", { html });
 
 /** → { ok, renderer, pending, url } or { ok: false, error, url } */
 export async function health() {

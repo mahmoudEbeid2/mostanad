@@ -32,6 +32,7 @@ The certificates feature is **DONE** when every scenario below passes on product
 | 20 | COA design untouched | Signature, table (its height) and footer render exactly as the source design: each COA and its template's design are rendered with the places hidden and compared pixel by pixel (above the table, the table, below it) |
 | 21 | FSC: FSCAVIV22-066.pdf + «FSC لـ ADDHEPA و OLIGOVET و H-RESPI» | Exactly 1 FSC; its table = those 3 products (name, pack, form, category); none of the sample's 17 products; 0 blanks; finalize gives the next number (FSCAVIV26-067); outside the values the page is identical to the design (the table keeps its 17-row height; signature, footer text, its icons and QR in place) |
 | 22 | A table bigger than its design (the HC, the FSC with one row more) | Grows only when what is below it moves as one piece (footer text, its icons, QR together, nothing overlapping); otherwise blocked (`table_full:N/k`), never a broken layout |
+| 23 | No text crosses a cell border | Every filled place of every certificate stays inside its cell (measured on the stored render against the background's vertical rules and the design's other text); a longer text wraps inside its cell; the COA's «Analysis» cell reads «Constituents (per Litre)» / «Constituents (per mL)» (rule of 27 Nov) |
 
 ## How each scenario is checked
 
@@ -39,6 +40,7 @@ The certificates feature is **DONE** when every scenario below passes on product
 - **#3:** each COC draft's composition rows are found, in order, on that product's page of the dropped COC file.
 - **#7, #8:** these use the chat's real model (the one-line answer), then the card's button.
 - **#11:** if ADDVET already has an OLIGOVET 1 L product, "1L" must match that pack. Otherwise it must be offered as a new pack.
+- **#23:** the renderer measures each stored certificate's HTML (`/v1/cell-crossings`): a vertical rule through a value's row inside its text, or another text it overlaps, is a FAIL.
 - **#14:** the API the pages rely on (`/entity-company`) is checked. The switch itself is `useFollowEntityCompany` on the request and certificate pages.
 
 Out of scope, not blocking:

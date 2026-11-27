@@ -30,7 +30,7 @@ import { samePack, splitNamePack } from "../../src/services/certificates/matchin
 import { readPages } from "../../src/services/intake/intakeText.js";
 import * as fileStore from "../../src/services/certificates/storage/fileStore.js";
 import { entityCompany } from "../../src/controllers/certificatesV2/workflowController.js";
-import { screenshotPages } from "../../src/services/certificates/engine/rendererClient.js";
+import { screenshotPages, cellCrossings } from "../../src/services/certificates/engine/rendererClient.js";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 
@@ -276,6 +276,34 @@ async function main() {
       if (problems.length) bad.push(`${who(c)}: ${problems.join(", ")}`);
     }
     return { pass: coas.length > 0 && !bad.length, detail: bad.length ? bad.join(" · ") : `${coas.length} COAs` };
+  });
+
+  // 27 Nov (owner): text never crosses a cell border — every filled place of every certificate, measured on
+  // its stored render against the background's vertical rules and the design's other text; the COA's
+  // "Analysis" cell keeps its label with the basis in the source's short form ("Constituents (per Litre)")
+  await scenario(23, "No text crosses a cell border (every cell, every certificate); the COA basis is «(per Litre)» / «(per mL)»", async () => {
+    const certs = await certsOf(ctx.requestId);
+    if (!certs.length) return { pass: false, detail: "no certificates" };
+    const bad = [];
+    let cells = 0;
+    for (const c of certs) {
+      const { values, htmlFileId } = await valuesOf(c);
+      if (!htmlFileId) {
+        bad.push(`${c.certificateType.code} ${who(c)}: no render`);
+        continue;
+      }
+      const crossed = await cellCrossings(await fileStore.readText(htmlFileId));
+      cells += Object.values(values).filter((v) => flat(v?.value)).length;
+      if (crossed.length) bad.push(`${c.certificateType.code} ${who(c)}: ${crossed.slice(0, 3).map((x) => `${x.key} "${x.text}" crosses ${x.why.join(", ")}`).join(" | ")}`);
+      const over = Object.entries(values).filter(([, v]) => (v.flags || []).some((f) => f === "overflow" || String(f).startsWith("rows_overflow"))).map(([k]) => k);
+      if (over.length) bad.push(`${c.certificateType.code} ${who(c)}: overflow ${over.join(", ")}`);
+      if (c.certificateType.code === "COA") {
+        const basisField = (await fieldsOf(c.templateVersionId)).find((f) => f.role === "composition_basis" || f.source?.path === "compositionBasis");
+        const basis = basisField ? flat(values[basisField.key]?.value) : "";
+        if (basis && !/^\(?per\s+(?:[\d.,]+\s+)?(?:Litre|mL|gm|kg)\)?$/.test(basis)) bad.push(`COA ${who(c)}: basis "${basis}" is not the short form`);
+      }
+    }
+    return { pass: !bad.length, detail: bad.length ? bad.join(" · ") : `${certs.length} certificates, ${cells} filled places, none crosses a border` };
   });
 
   // 28 Nov (owner, second decision), the COA rule: a test whose result is unknown keeps its row and its cell
@@ -845,7 +873,7 @@ try {
   console.log("\n════ Certificates — definition of done ════");
   for (const r of results.sort((a, b) => a.n - b.n)) console.log(`${r.pass ? "PASS" : "FAIL"}  #${String(r.n).padStart(2)}  ${r.title}${r.detail ? `\n        ${r.detail}` : ""}`);
   const passed = results.filter((r) => r.pass).length;
-  console.log(`\n${passed} / ${results.length} passed · ${Math.round((Date.now() - t0) / 1000)} s${results.length === 22 ? "" : " (not every scenario ran)"}`);
+  console.log(`\n${passed} / ${results.length} passed · ${Math.round((Date.now() - t0) / 1000)} s${results.length === 23 ? "" : " (not every scenario ran)"}`);
   await prisma.$disconnect();
   process.exit(exitCode);
 }

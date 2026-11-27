@@ -99,13 +99,15 @@ try {
     // a value beyond its limits is flagged, a value within them is not, and
     // neighbours never move either way.
     const triple = Object.fromEntries(fields.map((f) => [f.key, `${f.sampleValue} ${f.sampleValue} ${f.sampleValue}`]));
-    const natural = await renderFilled(preparedHtml, defs.map((d) => ({ ...d, limits: null })), triple, { fontCoverage: coverage });
+    // (27 Nov) a cell border is a limit too: a value whose natural width crosses one is beyond its limits
+    const natural = await renderFilled(preparedHtml, defs.map((d) => ({ ...d, limits: null, cellFit: false })), triple, { fontCoverage: coverage });
+    const crossing = new Set((await renderer.withDocument(natural.html, (page) => renderer.engine(page, "cellCrossings"))).map((c) => c.key));
     const over = await neighbours(preparedHtml, defs, triple, coverage);
     const overDrift = maxDrift(base.runs, over.runs);
     const beyond = fields.filter((f) => {
       const g = natural.geometry[f.key];
       const l = geometry[f.key].limits;
-      return g.x0 < l.minX - 0.5 || g.x1 > l.maxX + 0.5;
+      return g.x0 < l.minX - 0.5 || g.x1 > l.maxX + 0.5 || crossing.has(f.key);
     });
     console.log(`     3× values beyond their limits: ${beyond.map((f) => f.key).join(", ") || "none"}`);
     assert(`${name}: 3× beyond limits → shrunk/overflow`, beyond.every((f) => over.flags[f.key].some((x) => x === "shrunk" || x === "overflow")), over.flags);

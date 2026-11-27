@@ -61,6 +61,9 @@ export const fill = (html, { values, defs, fontCoverage = null, fontFallbacks = 
     { label }
   );
 
+/** a rendered certificate's filled places that cross a cell border or another text (27 Nov) → [{ key, page, text, why }] */
+export const cellCrossings = (html) => renderer.withDocument(html, (page) => renderer.engine(page, "cellCrossings"), { label: "check:cells" });
+
 /** measure fields and detect groups without mutation (§8.2) → { fields, groups, lineCells? } (lineCells: template repair) */
 export const inspect = (html, { fields, inspectDefs = [], lineCells = false }) =>
   renderer.withDocument(
