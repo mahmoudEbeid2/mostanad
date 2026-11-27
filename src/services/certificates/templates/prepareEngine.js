@@ -121,6 +121,8 @@ export async function runPrepare(sanitizedHtml, fields, { fontCoverage = null, f
       entry.calibration = r.calibration;
       entry.roundTrip = rect ? { dx: +Math.abs(rect.x - r.box.x).toFixed(3), dw: +Math.abs(rect.w - r.box.w).toFixed(3) } : null;
       entry.transparent = r.transparent;
+      // laid out glyph by glyph in the design (manual tracking / kerning): the letter pairs it offsets
+      entry.perGlyph = cleared.perGlyph?.[f.key] || null;
       entry.flags = roundTrip.fill.flags[f.groupKey || f.key] || [];
       entry.overlapsWith = [];
     } else if (r.found !== undefined) {
@@ -177,6 +179,8 @@ export async function runPrepare(sanitizedHtml, fields, { fontCoverage = null, f
     groups: groupReport,
     pages,
     pixelDiffPct: pages.length ? Math.max(...pages.map((p) => p.pixelDiffPct)) : null,
+    // the places the design lays out glyph by glyph — rendered with its own letter-pair offsets
+    perGlyph: Object.keys(cleared.perGlyph || {}),
     thresholds: GATE,
     ms: { clear: tClear - t0, render: tRender - tClear, total: Date.now() - t0 },
     preparedAt: new Date().toISOString(),

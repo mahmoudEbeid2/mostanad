@@ -65,8 +65,11 @@ async function pdfInfo(buffer) {
   context.fillStyle = "#fff";
   context.fillRect(0, 0, vp.width, vp.height);
   await page.render({ canvasContext: context, viewport: vp, canvas }).promise;
-  const text = (await page.getTextContent()).items.map((i) => i.str).join(" ");
-  return { pages: doc.numPages, size: page.view.slice(2), png: canvas.toBuffer("image/png"), text };
+  const items = (await page.getTextContent()).items.map((i) => i.str);
+  const text = items.join(" ");
+  // the text read once: this PDF holds every run twice (BACKLOG), and a kerned pair is its own run
+  const once = items.filter((t, i) => t !== items[i - 1]).join("").replace(/s+/g, "");
+  return { pages: doc.numPages, size: page.view.slice(2), png: canvas.toBuffer("image/png"), text, once };
 }
 
 async function exportPdf(certId) {
@@ -170,7 +173,8 @@ try {
     const dw = Math.abs(out.size[0] - src.size[0]);
     const dh = Math.abs(out.size[1] - src.size[1]);
     assert(`${label}: page size = source ±0.5 pt (Δ ${dw.toFixed(2)} × ${dh.toFixed(2)})`, dw <= 0.5 && dh <= 0.5, { out: out.size, src: src.size });
-    assert(`${label}: the text is real and extractable`, out.text.includes(changes.batch_no), out.text.slice(0, 200));
+    // (a kerned letter pair is its own text run, as in the design: compare without the runs' spaces)
+    assert(`${label}: the text is real and extractable`, out.once.includes(changes.batch_no.replace(/s+/g, "")), { batch: changes.batch_no, around: out.text.slice(Math.max(0, out.text.indexOf("Batch") - 10), out.text.indexOf("Batch") + 120) });
     const diff = await comparePngs(src.png, out.png);
     assert(`${label}: visual diff vs the source ≤ 3 % at 100 dpi (${diff.pct.toFixed(3)} %)`, diff.pct <= 3, diff);
   }

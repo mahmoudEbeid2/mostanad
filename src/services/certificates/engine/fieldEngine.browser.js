@@ -97,6 +97,135 @@
   // Measured with a 1000 px probe: offsetWidth is rounded to whole px, which
   // made the margin compensation drift by ~0.1–0.2 % of the growth (0.7 px on
   // a 60-character value).
+  // ── per-glyph positioning ───────────────────────────────────────────────────
+  // A design laid out glyph by glyph (manual tracking / kerning from Illustrator, which pdf2htmlEX writes
+  // as empty spacer spans between letters: "L<span class="_ _2"></span>YSINE") is read at preparation:
+  // each letter pair's own offset — its left edge against the previous letter's right edge — is kept on
+  // the place's span as data-kerns ({ "LY": -2.832 }, in the span's own px). Every value written there
+  // gets the same offset before the same pair, so a new value is spaced the way the design spaced its
+  // letters, and the design's own sample comes back glyph for glyph.
+  const KERN_MIN = 0.05; // page px — a smaller offset is measuring noise (a design's own pairs are ~1 px)
+
+  // the same text set plainly at the same place (same font, same tracking), measured and taken away:
+  // its gaps are the font's own kerning and sub-pixel rounding, which any rendering repeats by itself
+  // (normalize: join the text node the probe split again — not needed in rows that are removed anyway)
+  function plainBoxes(node, offset, text, normalize = true) {
+    const r = document.createRange();
+    r.setStart(node, offset);
+    r.collapse(true);
+    const probe = document.createElement("span");
+    probe.setAttribute(ENGINE_ATTR, "probe");
+    probe.textContent = text;
+    r.insertNode(probe);
+    const out = [];
+    const t = probe.firstChild;
+    for (let i = 0; i < t.data.length; i++) {
+      const cr = document.createRange();
+      cr.setStart(t, i);
+      cr.setEnd(t, i + 1);
+      const rect = cr.getBoundingClientRect();
+      out.push({ ch: t.data[i], l: rect.left, r: rect.right });
+    }
+    const parent = probe.parentNode;
+    probe.remove();
+    if (normalize) parent.normalize();
+    return out;
+  }
+
+  // the characters [start, end) of a line → [{ ch, l, r }] (page px)
+  function charBoxes(line, start, end) {
+    const out = [];
+    for (let i = start; i < end; i++) {
+      const r = rangeFromOffsets(line, i, i + 1);
+      if (!r) continue;
+      const rect = r.getBoundingClientRect();
+      out.push({ ch: r.toString(), l: rect.left, r: rect.right });
+    }
+    return out;
+  }
+
+  // consecutive letters (no space between) → { pair: [offset, …] } (page px, every occurrence): the
+  // design's gap less the plain gap of the same letters (plain: plainBoxes of the same text)
+  function pairGaps(boxes, plain, into = {}) {
+    const same = plain && plain.length === boxes.length && plain.every((p, i) => p.ch === boxes[i].ch);
+    for (let i = 1; i < boxes.length; i++) {
+      const a = boxes[i - 1];
+      const b = boxes[i];
+      if (!a.ch.trim() || !b.ch.trim()) continue;
+      (into[a.ch + b.ch] ||= []).push(b.l - a.r - (same ? plain[i].l - plain[i - 1].r : 0));
+    }
+    return into;
+  }
+
+  const mean = (list) => list.reduce((n, x) => n + x, 0) / list.length;
+  // observed gaps → the pairs that are offset, in the span's own px
+  function kernsFrom(obs, scale) {
+    const out = {};
+    for (const [pair, gaps] of Object.entries(obs || {})) {
+      const g = mean(gaps);
+      if (Math.abs(g) >= KERN_MIN) out[pair] = Math.round((g / scale) * 1000) / 1000;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  function readKerns(span) {
+    try {
+      const k = JSON.parse(span.getAttribute("data-kerns") || "null");
+      return k && typeof k === "object" ? k : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // after clear(): a table cell also takes the pairs its column's other rows offset (a pair row 1 showed
+  // keeps row 1's own measure); then the "seen" marks go — prepared files carry data-kerns only
+  function addColumnKerns(detected) {
+    for (const geo of Object.values(detected || {})) {
+      for (const [key, obs] of Object.entries(geo?.columnKerns || {})) {
+        const span = document.querySelector(`[data-field="${cssEscape(key)}"]`);
+        if (!span) continue;
+        let seen = [];
+        try {
+          seen = JSON.parse(span.getAttribute("data-kern-seen") || "[]");
+        } catch {}
+        const extra = kernsFrom(Object.fromEntries(Object.entries(obs).filter(([pair]) => !seen.includes(pair))), scaleOf(span));
+        if (!extra) continue;
+        span.setAttribute("data-kerns", JSON.stringify({ ...(readKerns(span) || {}), ...extra }));
+      }
+    }
+    document.querySelectorAll("[data-kern-seen]").forEach((el) => el.removeAttribute("data-kern-seen"));
+    // every place laid out glyph by glyph → its offset pairs
+    const perGlyph = {};
+    for (const span of document.querySelectorAll("[data-field][data-kerns]")) perGlyph[span.getAttribute("data-field")] = Object.keys(readKerns(span) || {});
+    return { perGlyph };
+  }
+
+  // a place's text, with the design's offset before each pair it kerned: an empty inline-block spacer,
+  // exactly as the design itself does it — the letters keep their font run and their reading order in
+  // the PDF (a letter given its own letter-spacing became its own font run, written out of order)
+  function writeText(span, text) {
+    const kerns = readKerns(span);
+    span.textContent = text;
+    if (!kerns || !text) return;
+    const chars = Array.from(text);
+    if (!chars.some((ch, i) => i && kerns[chars[i - 1] + ch])) return;
+    span.textContent = "";
+    let buf = "";
+    chars.forEach((ch, i) => {
+      const k = i ? kerns[chars[i - 1] + ch] : undefined;
+      if (k) {
+        if (buf) span.append(buf);
+        buf = "";
+        const sp = document.createElement("span");
+        sp.setAttribute("data-kern", "");
+        sp.style.cssText = `display:inline-block;margin-left:${k}px`;
+        span.append(sp);
+      }
+      buf += ch;
+    });
+    if (buf) span.append(buf);
+  }
+
   function scaleOf(el) {
     const probe = document.createElement("span");
     probe.setAttribute(ENGINE_ATTR, "probe");
@@ -464,7 +593,7 @@
           continue;
         }
         const pageEl = pageOf(line);
-        const range = rangeFromOffsets(line, f.charStart, f.charEnd);
+        let range = rangeFromOffsets(line, f.charStart, f.charEnd);
         if (!range || range.toString() !== f.sampleValue) {
           results[f.key] = {
             ok: false,
@@ -474,6 +603,11 @@
           continue;
         }
         const before = relRect(range.getBoundingClientRect(), pageEl);
+        // each letter pair as the design placed it, measured before its spacers go (against the same
+        // letters set plainly right there — the probe leaves the line's text as it was)
+        const boxes = charBoxes(line, f.charStart, f.charEnd);
+        const obs = pairGaps(boxes, plainBoxes(range.endContainer, range.endOffset, f.sampleValue));
+        range = rangeFromOffsets(line, f.charStart, f.charEnd);
 
         range.deleteContents();
         const span = document.createElement("span");
@@ -493,8 +627,13 @@
           p = p.parentElement;
         }
 
-        // P2 — calibrate by measurement
+        // P2 — calibrate by measurement (after the design's own pair offsets: what is left is tracking)
         const scale = scaleOf(span);
+        const kerns = kernsFrom(obs, scale);
+        if (kerns) span.setAttribute("data-kerns", JSON.stringify(kerns));
+        // every pair the sample showed, offset or not, for a table column's other rows (addColumnKerns)
+        span.setAttribute("data-kern-seen", JSON.stringify(Object.keys(obs)));
+        writeText(span, f.sampleValue);
         const n = Array.from(f.sampleValue).length;
         const w0 = span.getBoundingClientRect().width;
         const ls = scale > 0 && n > 0 ? (before.w - w0) / scale / n : 0;
@@ -509,6 +648,8 @@
           scale: Math.round(scale * 1e9) / 1e9, // full precision — it multiplies every margin
           calibration: { dx: round(Math.abs(after.x - before.x)), dw: round(Math.abs(after.w - before.w)) },
           transparent: inTransparent(span, line),
+          // laid out glyph by glyph in the design: its letter pairs, with their offsets
+          perGlyph: kerns ? Object.keys(kerns).length : 0,
         };
         placed.push({ f, span, pageEl });
       }
@@ -1153,9 +1294,14 @@
       const byX = [...cells].sort((a, b) => a.box.x - b.box.x);
       const colStarts = byX.map((c, i) => (i ? (byX[i - 1].box.x + byX[i - 1].box.w + c.box.x) / 2 : c.box.x));
       const sampleRows = [Object.fromEntries(g.cells.map((c) => [c.key, c.sampleValue]))];
+      // each column's letter pairs as the design placed them in its other rows (per-glyph positioning)
+      const columnKerns = {};
       for (const r of placeholderRows) {
         const row = Object.fromEntries(cells.map((c) => [c.key, ""]));
         for (const l of r.lines.sort((a, b) => a.box.x - b.box.x)) {
+          const boxesOf = {};
+          const lastOf = {}; // each column's last character in this line: where its plain probe goes
+          let seq = 0;
           // assign each character to the column it starts in
           for (const n of textNodes(l.el)) {
             for (let i = 0; i < n.data.length; i++) {
@@ -1167,7 +1313,14 @@
               let col = 0;
               for (let ci = 0; ci < colStarts.length; ci++) if (x >= colStarts[ci] - 1.5) col = ci;
               row[byX[col].key] += n.data[i];
+              (boxesOf[byX[col].key] ||= []).push({ ch: n.data[i], l: rect.left, r: rect.right });
+              lastOf[byX[col].key] = { n, i, seq: seq++ };
             }
+          }
+          // last column first: a probe never moves a position still to be probed
+          for (const [key, at] of Object.entries(lastOf).sort((a, b) => b[1].seq - a[1].seq)) {
+            const boxes = boxesOf[key];
+            pairGaps(boxes, plainBoxes(at.n, at.i + 1, boxes.map((b) => b.ch).join(""), false), (columnKerns[key] ||= {}));
           }
         }
         for (const key of Object.keys(row)) row[key] = row[key].replace(/\s+/g, " ").trim();
@@ -1205,6 +1358,7 @@
         // (28 Nov: ADDVET HC's rules step 21 / 22 px, its text 21.73 — one average moved rows by a pixel)
         rowOffsets: shape === "table_rows" ? { text: [0, ...placeholderRows.map((r) => round(r.y - rowTop))], rules: [0, ...below.slice(0, k).map((l) => round(l.y - y0))] } : null,
         sampleRows,
+        columnKerns,
         placeholderLines: placeholderRows.flatMap((r) => r.lines.map((l) => l.id)),
         minRowHeight: round(minRowHeight),
         textAdj: round(textAdj),
@@ -1234,6 +1388,24 @@
     try {
       const table = { x0: geo.table.x0 - 2, x1: geo.table.x1 + 2 };
       return classifyUnits(ctx, geo.band, Number.isFinite(footerY) ? footerY : geo.footerY, table, geo.frame).map((u) => ({ cat: u.cat, tag: u.tag, box: u.box, faint: u.faint }));
+    } finally {
+      ctx.close();
+    }
+  }
+
+  // Would growing this table split what is below it? Something drawn between the table and the footer
+  // line that never moves (a decoration in the page margin) right beside text that moves down: a footer's
+  // icons and its address (28 Nov: ADDVET FSC / COA footers lost their icons). A margin decoration with
+  // no moving text beside it (a page-long side strip) stays where it is, as it always did.
+  const BESIDE_PX = 24;
+  function growthSplits(pageEl, geo, footerY, frame, movingText) {
+    const img = svgImages(pageEl)[0];
+    if (!img) return false;
+    const ctx = openSvg(img, pageEl);
+    try {
+      const table = { x0: geo.table.x0 - 2, x1: geo.table.x1 + 2 };
+      const beside = (b) => movingText.some((t) => t.box.y < b.y + b.h && t.box.y + t.box.h > b.y && Math.max(t.box.x - (b.x + b.w), b.x - (t.box.x + t.box.w)) < BESIDE_PX);
+      return classifyUnits(ctx, geo.band, footerY, table, frame).some((u) => u.cat === "margin" && !u.faint && u.box.y >= geo.band.y1 - EPS && u.box.y + u.box.h <= footerY + EPS && beside(u.box));
     } finally {
       ctx.close();
     }
@@ -1300,6 +1472,15 @@
       N = k;
       rows = rows.slice(0, k);
     }
+    // more rows than the design: the table grows and what is below moves down — unless that would split
+    // the page below it (growthSplits). Then never a broken layout: the design's rows are drawn and the
+    // certificate is blocked, "table_full:N/k" (a continuation page is for later)
+    if (!fixed && !hide && N > k && growthSplits(pageEl, geo, footerY, geo.frame || null, belowText)) {
+      flags.add(`table_full:${N}/${k}`);
+      info.rowsFit = k;
+      N = k;
+      rows = rows.slice(0, k);
+    }
 
     // pitch and delta
     let p = p0;
@@ -1309,8 +1490,16 @@
     const textAt = (i, pp) => at(shape === "table_rows" ? geo.rowOffsets?.text : null, i, pp);
     const ruleAt = (i, pp) => at(shape === "table_rows" ? geo.rowOffsets?.rules : null, i, pp);
     const natural = (n, pp) => (hide ? 0 : shape === "cell_list" ? Math.max(geo.minRowHeight, geo.pad + n * pp) : ruleAt(n, pp));
+    // 28 Nov (owner): a table keeps its design height. Fewer rows than the design leave its other rows
+    // empty in place and nothing below moves — the signature, the footer text, its icons and the QR stay
+    // exactly where the design has them. Only more rows than the design grow it (a table set to hide
+    // when empty still goes).
+    const keep = !hide && N <= k;
     let delta;
-    if (fixed) {
+    if (keep) {
+      delta = 0;
+      if (info.rowsFit === null) info.rowsFit = k;
+    } else if (fixed) {
       delta = hide ? -bandH : -(k - N) * p0;
     } else {
       const svgUnitsBottom = [];
@@ -1339,7 +1528,7 @@
     info.pitch = round(p);
     info.delta = round(delta);
     info.rendered = hide ? 0 : N;
-    const rowAdj = !fixed && shape === "cell_list" && !hide && geo.pad + N * p < geo.minRowHeight - 1e-6 ? geo.textAdj || 0 : 0;
+    const rowAdj = !keep && !fixed && shape === "cell_list" && !hide && geo.pad + N * p < geo.minRowHeight - 1e-6 ? geo.textAdj || 0 : 0;
 
     // ── text ──
     if (hide) {
@@ -1378,6 +1567,8 @@
         }
       }
     }
+    // the design's height: its rows, rules and everything below stay exactly as drawn
+    if (keep) return { flags: mergeGlyphFlags([...flags]), info };
     for (const t of belowText) shiftEl(t.el, delta);
 
     // ── background ──
@@ -1501,7 +1692,7 @@
 
   function setFieldText(span, value, def, plan) {
     const text = shownText(value, def, plan);
-    span.textContent = text;
+    writeText(span, text);
     const p = planOf(def, plan);
     // the design font stays first: only the characters it lacks reach the next family
     if (p && Array.from(text).some((ch) => p.fallback[ch])) span.style.fontFamily = p.stack;
@@ -1619,6 +1810,7 @@
     normalizeBackground,
     inspectGroups,
     removeGroupPlaceholders,
+    addColumnKerns,
     backgroundUnits,
     hasSvgBackground: () => pageEls().some(pageHasSvgBackground),
     TOL,

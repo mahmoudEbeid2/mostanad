@@ -6,7 +6,7 @@
 //  - prepare gate with the group: round-trip with the original rows ≤ 0.05 %
 //  - fills N = 0 (dash, hide), 1, sample count, 2×, overflow: row order and
 //    pitch, the content below moves by exactly the delta, footer / watermark /
-//    side margins never move, N = 1 looks like one normal row, PDF per page
+//    side margins never move, N ≤ the design's rows keeps its height, PDF per page
 //  - fixed rows (the designer's fallback) on SVG and on a raster background
 //  - detection failures: raster background, rules drawn as one shape
 //  - no hairline: the exported PDF, drawn by Chrome's viewer (PDFium), adds no
@@ -223,11 +223,10 @@ try {
       const lost = kept.filter((u) => !after.units.some((v) => v.cat === u.cat && near(v.box.x, u.box.x, 0.2) && near(v.box.y, u.box.y, 0.2) && near(v.box.w, u.box.w, 0.2) && near(v.box.h, u.box.h, 0.2)));
       assert(`${name} ${label}: watermark, footer drawing and side margins untouched (${kept.length} elements)`, lost.length === 0, lost.slice(0, 3));
 
-      if (n === 1 && spec.shape === "cell_list") {
-        // N = 1 must look exactly like one normal row of the table
-        const height = geo.band.y1 + info.delta - geo.band.y0;
-        const offset = got[0].name.box.y - geo.band.y0;
-        assert(`${name} N = 1 looks like a normal row: height ${height.toFixed(2)} ≈ ${geo.normalRow.height.toFixed(2)}, text offset ${offset.toFixed(2)} ≈ ${geo.normalRow.textOffset.toFixed(2)}`, near(height, geo.normalRow.height) && near(offset, geo.normalRow.textOffset), { height, offset });
+      if (n >= 1 && n <= k) {
+        // 28 Nov (owner): a table keeps its design height — fewer rows leave its other rows empty in place,
+        // nothing below moves; the rows stand where the design's rows are
+        assert(`${name} N = ${n} ≤ ${k}: the design's height kept (Δ ${info.delta})`, info.delta === 0, info);
       }
       if (n === k) {
         const [shot] = await renderer.screenshotPages(out.html);
@@ -278,9 +277,10 @@ try {
       const flags = out.flags.constituents;
       const after = await probe(out.html, null);
       const moved = after.lines.find((l) => l.id === "p1-l28").box.y - sterility0;
-      const expected = n === 0 ? -(geo.band.y1 - geo.band.y0) : -(3 - Math.min(n, 3)) * geo.pitch;
+      // 28 Nov (owner): the table keeps its design height — only "hide when empty" with no row closes it
+      const expected = n === 0 ? -(geo.band.y1 - geo.band.y0) : 0;
       console.log(`     ${background} N = ${n}: rendered ${info.rendered} · Δ ${info.delta} · flags ${JSON.stringify(flags)}`);
-      assert(`fixed rows (${background}) N = ${n}: unused rows hidden, gap closed (content below moved ${moved.toFixed(2)} ≈ ${expected.toFixed(2)})`, near(moved, expected) && after.cells.filter((c) => c.key === "name").length === Math.min(n, 3), { moved, expected });
+      assert(`fixed rows (${background}) N = ${n}: unused rows empty in place, nothing below moves (content below moved ${moved.toFixed(2)} ≈ ${expected.toFixed(2)})`, near(moved, expected) && after.cells.filter((c) => c.key === "name").length === Math.min(n, 3), { moved, expected });
       if (n > 3) assert(`fixed rows (${background}) N = ${n}: overflow, 3 rows fit`, flags.includes("overflow") && info.rowsFit === 3, flags);
       if (n === 1) {
         const pdf = await pdfInfo(out.html);

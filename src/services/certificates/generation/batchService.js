@@ -35,7 +35,7 @@ const COMPANY_SELECT = { id: true, name: true, address: true, phone: true, email
  *  review #7) and `empty_optional` (an optional value the pipeline couldn't fill). */
 /** A draft's certificate number: given on finalize (informational, never blocking) */
 export const NUMBER_ON_FINALIZE = "number_on_finalize";
-export const isBlocking = (flag) => flag === "missing" || flag === "sample_value" || String(flag).startsWith("rows_overflow") || flag === "overflow" || flag === "missing_span" || flag === "unconfirmed" || String(flag).startsWith("glyph:");
+export const isBlocking = (flag) => flag === "missing" || flag === "sample_value" || String(flag).startsWith("rows_overflow") || String(flag).startsWith("table_full") || flag === "overflow" || flag === "missing_span" || flag === "unconfirmed" || String(flag).startsWith("glyph:");
 /** Never blank silently (owner, 2026-11-05): an optional field left empty says so, unless the owner marked it not applicable. */
 export const emptyFlags = (field, value) => (value || field.required || field.notApplicable || field.source?.kind === "docnumber" ? [] : ["empty_optional"]);
 export const countBlocking = (values) => Object.values(values || {}).filter((v) => (v.flags || []).some(isBlocking)).length;

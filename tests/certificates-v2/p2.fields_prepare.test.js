@@ -8,7 +8,7 @@
 // Needs the guarded stack (npm run dev:test) and the pdf2htmlex service.
 import fs from "fs";
 import path from "path";
-import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic } from "./helpers.js";
+import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic, withoutKerns } from "./helpers.js";
 
 const { assert, counts } = makeAssert();
 const golden = JSON.parse(fs.readFileSync(path.join(FIXTURES, "golden-fields.json"), "utf8"));
@@ -110,7 +110,7 @@ try {
     assert(`${name}: prepared HTML has ${n} empty field spans, CSP`, (prepHtml.match(/<span data-field="[a-z0-9_]+"[^>]*><\/span>/g) || []).length === n && /default-src 'none'/.test(prep.headers.get("content-security-policy")));
     const sample = await api("GET", `/template-versions/${v.id}/html?variant=sample`, A);
     const sHtml = sample.buffer.toString("utf8");
-    assert(`${name}: sample HTML holds every sample value`, sample.status === 200 && golden[`${name === "ADDVET" ? "ADDVET_COA.ai" : "PHARMAVET_COA.pdf"}`].every((g) => sHtml.includes(`>${g.sampleValue.replace(/&/g, "&amp;")}<`)));
+    assert(`${name}: sample HTML holds every sample value`, sample.status === 200 && golden[`${name === "ADDVET" ? "ADDVET_COA.ai" : "PHARMAVET_COA.pdf"}`].every((g) => withoutKerns(sHtml).includes(`>${g.sampleValue.replace(/&/g, "&amp;")}<`)));
   }
 
   r = await api("PUT", `/template-versions/${av.id}/fields`, A, { fields: addDrafts });
@@ -120,7 +120,7 @@ try {
 
   console.log("\n🧪 Preview (test fill, never stored)");
   r = await api("POST", `/template-versions/${av.id}/preview`, A, { values: { batch_no: "AVVS1124011", ph_result: "" } });
-  assert("ad-hoc values render", r.status === 200 && r.data.data.html.includes(">AVVS1124011<"), r.data);
+  assert("ad-hoc values render", r.status === 200 && withoutKerns(r.data.data.html).includes(">AVVS1124011<"), r.data);
   assert("empty required manual value → missing", r.data?.data?.flags?.ph_result?.includes("missing"), r.data?.data?.flags);
   assert("unresolved item field without values → missing", r.data?.data?.flags?.expiry?.includes("missing"));
   assert("combination with a missing placeholder renders empty + missing (D7)", r.data?.data?.values?.document_no?.value === "" && r.data.data.flags.document_no.includes("missing"));

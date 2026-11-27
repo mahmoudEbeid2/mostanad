@@ -12,7 +12,7 @@
 // Needs the guarded stack (npm run dev:test) and the pdf2htmlex service.
 import fs from "fs";
 import path from "path";
-import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic } from "./helpers.js";
+import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic, withoutKerns } from "./helpers.js";
 import { runGenerateBatch } from "../../src/services/certificates/generation/batchService.js";
 import * as fileStore from "../../src/services/certificates/storage/fileStore.js";
 
@@ -171,7 +171,8 @@ try {
   r = await api("GET", `/certificates/${c1.id}/html`, A);
   assert("HTML: static, CSP default-src 'none', nosniff", r.status === 200 && /default-src 'none'/.test(r.headers.get("content-security-policy")) && r.headers.get("x-content-type-options") === "nosniff");
   assert("HTML: the same CSP also as <meta> inside the document (about:blank frames)", r.buffer.toString("utf8").includes(`<meta http-equiv="Content-Security-Policy" content="${r.headers.get("content-security-policy")}">`));
-  assert("HTML: contains the values, not the design's sample batch", r.buffer.toString("utf8").includes("AVVS1124011") && r.buffer.toString("utf8").includes("COAAVVS1124011") && !r.buffer.toString("utf8").includes("AVVS1122005"));
+  const shown = withoutKerns(r.buffer.toString("utf8"));
+  assert("HTML: contains the values, not the design's sample batch", shown.includes("AVVS1124011") && shown.includes("COAAVVS1124011") && !shown.includes("AVVS1122005"));
   assert("HTML: no script, no contenteditable", !/<script/i.test(r.buffer.toString("utf8")) && !/contenteditable/i.test(r.buffer.toString("utf8")));
   r = await api("GET", `/certificates/${c1.id}/html?version=2`, A);
   assert("a version that doesn't exist → 404", r.status === 404);

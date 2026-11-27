@@ -4,7 +4,7 @@
 import fs from "fs";
 import path from "path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { api, asAdmin, asCompany, cleanupCompany, createCompany, fixture, makeAssert, finish, prisma, FIXTURES } from "./helpers.js";
+import { api, asAdmin, asCompany, cleanupCompany, createCompany, fixture, makeAssert, finish, prisma, FIXTURES, withoutKerns } from "./helpers.js";
 import { putFile } from "../../src/services/certificates/storage/fileStore.js";
 import { matchFallback, computeFontFallbacks, cleanFontName } from "../../src/services/certificates/analysis/fontFallbackMatch.js";
 import { computeFontCoverage } from "../../src/services/certificates/analysis/fontCoverage.js";
@@ -166,15 +166,16 @@ try {
 
   const { pdf } = await renderer.printPdf(out.html);
   const read = await fontsInPdf(pdf);
-  assert("the PDF has the value as real text", read.text.includes("AVBX+1124"), read.text.slice(0, 200));
+  assert("the PDF has the value as real text", read.text.includes("AVBX+1124"), read.text.slice(Math.max(0, read.text.indexOf("1124") - 40), read.text.indexOf("1124") + 20));
   const runs = read.items.filter((i) => /^[AVBX+1124]+$/.test(i.str) && "AVBX+1124".includes(i.str));
   assert("the line uses two fonts in the PDF", new Set(runs.map((r) => r.font)).size >= 2, runs);
   const fallbackRun = runs.find((r) => r.str === "BX");
-  const designRuns = runs.filter((r) => r.str === "AV" || r.str === "+1124");
-  assert("only the missing characters are in another font: the rest of the line stays in the design font", fallbackRun && designRuns.length >= 2 && designRuns[0].font === runs[runs.indexOf(designRuns[0]) + 2]?.font && designRuns.every((r) => r.font !== fallbackRun.font), runs);
+  // (the design kerns "AV": that pair is two runs, as in the design — every run but "BX" is the design's)
+  const designRuns = runs.filter((r) => r.str !== "BX");
+  assert("only the missing characters are in another font: the rest of the line stays in the design font", fallbackRun && designRuns.map((r) => r.str).join("").includes("AV") && designRuns.some((r) => r.str.includes("+1124")) && designRuns.every((r) => r.font !== fallbackRun.font), runs);
 
   const dash = await renderFilled(withFallbacks.preparedHtml, [def], { batch_no: "AV 1124" }, opts);
-  assert("a look-alike renders as its equivalent and raises no flag", !dash.flags.batch_no.length && dash.html.includes("AV 1124") && !dash.html.includes("AV 1124"), dash.flags.batch_no);
+  assert("a look-alike renders as its equivalent and raises no flag", !dash.flags.batch_no.length && withoutKerns(dash.html).includes("AV 1124") && !withoutKerns(dash.html).includes("AV 1124"), dash.flags.batch_no);
 
   const none = await renderFilled(withFallbacks.preparedHtml, [def], { batch_no: `A${NO_FONT_HAS}` }, opts);
   assert("a character no font has → blocking glyph", none.flags.batch_no.includes(`glyph:${NO_FONT_HAS}`) && none.flags.batch_no.some(isBlocking), none.flags.batch_no);

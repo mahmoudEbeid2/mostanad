@@ -16,17 +16,19 @@ async function loadGlyphPlan(page, { companyFontData = null, ...opts }) {
   return plan;
 }
 
-/** prepare step 1 (§7.3, §7.8): detect groups, clear every field, remove placeholder rows → { results, detected, html } */
+/** prepare step 1 (§7.3, §7.8): detect groups, clear every field, remove placeholder rows → { results, detected, perGlyph, html } */
 export const prepareClear = (html, { inspectDefs = [], clearFields }) =>
   renderer.withDocument(
     html,
     async (page) => {
       const detected = inspectDefs.length ? await renderer.engine(page, "inspectGroups", inspectDefs) : {};
       const { results } = await renderer.engine(page, "clear", clearFields);
+      // a table column's letter pairs from its other rows (per-glyph designs), before those rows go
+      const { perGlyph } = await renderer.engine(page, "addColumnKerns", detected);
       const okGeo = Object.fromEntries(Object.entries(detected).filter(([, g]) => g.ok));
       if (Object.keys(okGeo).length) await renderer.engine(page, "removeGroupPlaceholders", okGeo);
       const out = await renderer.serialize(page);
-      return { results, detected, html: out };
+      return { results, detected, perGlyph, html: out };
     },
     { label: "prepare:clear" }
   );

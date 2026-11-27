@@ -10,6 +10,9 @@ import { prisma } from "../../src/lib/prisma.js";
 export const BASE_URL = process.env.TEST_API_URL || "http://127.0.0.1:3000/api/v1";
 export const FIXTURES = path.join(process.cwd(), "fixtures", "certificates");
 export const fixture = (name) => fs.readFileSync(path.join(FIXTURES, name));
+// a rendered value as text: a design laid out glyph by glyph puts the design's own empty spacer before a
+// kerned letter pair ("A<span data-kern …></span>VVS…") — the value's text without them
+export const withoutKerns = (html) => String(html).replace(/<span data-kern=""[^>]*><\/span>/g, "");
 
 process.env.GEMINI_DISABLED = "true"; // tests never call a paid API
 
