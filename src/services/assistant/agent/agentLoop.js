@@ -184,7 +184,7 @@ export async function runAgent({ text, history = [], ctx, generate, onEvent = ()
   // files with a short message (or none): Express by code, not by the model's reading of the words
   const drop = expressDrop(text, ctx);
   if (drop) {
-    const args = { attachmentIds: ctx.attachments.map((a) => a.id), express: true, ...(drop.certificateTypes.length ? { certificateTypes: drop.certificateTypes } : {}) };
+    const args = { attachmentIds: ctx.attachments.map((a) => a.id), express: true, ...(drop.certificateTypes.length ? { certificateTypes: drop.certificateTypes } : {}), ...(drop.productNames.length ? { productNames: drop.productNames } : {}) };
     onEvent({ type: "tool_start", tool: "start_intake", label: getTool("start_intake")?.label || "start_intake", labelAr: stepLabelAr(getTool("start_intake")?.label), args });
     const result = await runTool("start_intake", args, { ...ctx, offered: new Set(["start_intake"]) });
     const entry = { name: "start_intake", label: getTool("start_intake")?.label || "start_intake", labelAr: stepLabelAr(getTool("start_intake")?.label), args, ok: result.ok, status: result.status, error: result.error || null, companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), routedByCode: true, ...(result.ok && result.data?.intakeBatchId ? { card: "intake" } : {}) };

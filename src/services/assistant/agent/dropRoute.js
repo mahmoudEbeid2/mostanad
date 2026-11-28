@@ -27,8 +27,33 @@ export const asksForTemplates = (text) => TEMPLATE_WORDS.test(String(text || "")
 /** A message's words, without the chat's own "📎 الملفات دي" stand-in for an empty message. */
 const wordsOf = (text) => String(text || "").replace(/📎\s*الملفات دي/, "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
 
+// the words around the product names of a short drop message ("FSC لـ ADDHEPA و OLIGOVET"): never a name
+const GLUE = new Set(
+  ["ل", "لـ", "لل", "for", "of", "the", "to", "and", "و", "شهادات", "شهاده", "الشهادات", "الشهاده", "certificate", "certificates", "كل", "all", "من", "في", "الملفات", "الملف", "دي", "ده", "دول", "please", "عايز", "طلع", "طلعلي", "اعمل", "اعملي", "make"].map(fold)
+);
+
 /**
- * → null, or { certificateTypes } when this message's files go to Express by code.
+ * The product names a short drop message names ("FSC لـ ADDHEPA و OLIGOVET و H-RESPI" → ADDHEPA, OLIGOVET,
+ * H-RESPI), split on «و» / commas / "and" / lines; codes and glue words dropped. 28 Nov (acceptance #21):
+ * the code route kept the types and lost the names, so a dropped FSC sample made no request. A name that
+ * is no product of the company is ignored downstream (expressService matches each one exactly).
+ */
+export function namesIn(text) {
+  const codes = new Set(codesIn(text));
+  const s = String(text || "")
+    .replace(/📎\s*الملفات دي/, "")
+    .replace(/(^|\s)(?:و|لـ?|لل)(?=[A-Za-z0-9])/g, "$1 , ");
+  const out = [];
+  for (const chunk of s.split(/[,،؛;\n+&]|\s+و\s+|\s+and\s+/i)) {
+    const words = chunk.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w) && !codes.has(w.toUpperCase()) && !GLUE.has(fold(w)));
+    const name = words.join(" ").trim();
+    if (name && !out.some((n) => n.toUpperCase() === name.toUpperCase())) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * → null, or { certificateTypes, productNames } when this message's files go to Express by code.
  * ctx: the agent context (attachments of THIS message, isEvent).
  */
 export function expressDrop(text, ctx) {
@@ -37,7 +62,7 @@ export function expressDrop(text, ctx) {
   const t = ` ${fold(text)} `;
   if (OTHER_JOB.some((w) => t.includes(w))) return null;
   if (wordsOf(text).length > MAX_WORDS) return null;
-  return { certificateTypes: codesIn(text) };
+  return { certificateTypes: codesIn(text), productNames: namesIn(text) };
 }
 
 /** Files in the message and no word about templates: the model is not offered the template tools. */

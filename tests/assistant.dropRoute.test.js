@@ -15,6 +15,10 @@ for (const text of ["شهادات ADDVET", "📎 الملفات دي", "طلّع
   assert(`"${text}" + files → Express`, !!expressDrop(text, withFiles));
 }
 assert("the types named in the message are kept", JSON.stringify(expressDrop("شهادات COA و FSC لـ ADDVET", withFiles)?.certificateTypes) === JSON.stringify(["COA", "FSC"]));
+// 28 Nov (acceptance #21): the names in the message join the request — the code route lost them
+assert("the products named in the message are kept", JSON.stringify(expressDrop("FSC لـ ADDHEPA و OLIGOVET و H-RESPI", withFiles)?.productNames) === JSON.stringify(["ADDHEPA", "OLIGOVET", "H-RESPI"]));
+assert("names glued to «و» / «لـ» and commas", JSON.stringify(expressDrop("FSC لADDHEPA وOLIGOVET, H-RESPI", withFiles)?.productNames) === JSON.stringify(["ADDHEPA", "OLIGOVET", "H-RESPI"]));
+assert("no names in a message of glue words", expressDrop("طلّعلي كل الشهادات من الملفات دي", withFiles)?.productNames.length === 0 && expressDrop("📎 الملفات دي", withFiles)?.productNames.length === 0);
 for (const text of ["اعمل قالب من الشهادات دي", "اعملهم قوالب", "use these as templates", "افحص الليبل ده", "غيّر مقاس الليبل", "دا كتالوج ADDVET", "سجّل الملفات بس", "upload this invoice", "ارفع الفاتورة دي"]) {
   assert(`"${text}" + files → not Express by code`, expressDrop(text, withFiles) === null);
 }

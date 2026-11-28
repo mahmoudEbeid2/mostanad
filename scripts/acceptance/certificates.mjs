@@ -481,15 +481,16 @@ async function main() {
     return { pass: ok100 && ok1l && okHepa, detail: `100ML ${r100?.match} ${r100?.packing || ""} · 1L ${r1l?.match}${has1l ? " (a 1 L pack exists: matched to it)" : " (offered as a new pack)"} · addhepa ${hepa?.match} ${hepa?.product || ""}` };
   });
 
-  await scenario(10, "FSC (template not ready): none made; card and matrix say so in both languages", async () => {
+  // 28 Nov: ADDVET FSC v3 passed its check and is active — the matrix no longer says its template isn't ready;
+  // a type asked for that made nothing still says so on the card, in both languages
+  await scenario(10, "FSC template active: the matrix never says «isn't ready»; a type that made nothing says so on the card in both languages", async () => {
     const id = ctx.namesRequestId;
     const view = await getRequest(id, cid);
     const cells = view.rows.map((r) => r.cells?.FSC).filter(Boolean);
-    const said = cells.length > 0 && cells.every((c) => (c.missing || []).some((m) => /FSC/.test(m.en || "") && /isn't ready/.test(m.en || "") && /FSC/.test(m.ar || "") && /[؀-ۿ]/.test(m.ar || "")));
+    const notReady = cells.filter((c) => (c.missing || []).some((m) => m.code === "no_template" || m.code === "not_ready"));
     const card = notMadeTypes(["FSC"], new Set())[0];
     const cardOk = /isn't ready/.test(card.en) && /[؀-ۿ]/.test(card.ar);
-    const made = await prisma.certificate.count({ where: { invoiceId: { in: [...created.requests] }, certificateType: { code: "FSC" } } });
-    return { pass: said && cardOk && made === 0, detail: `matrix: ${cells.map((c) => c.missing?.[0]?.en || c.status).join(" | ") || "no FSC column"} · card: "${card.en}" / "${card.ar}" · FSC made: ${made}` };
+    return { pass: cells.length > 0 && !notReady.length && cardOk, detail: `matrix: ${cells.map((c) => c.missing?.[0]?.code || c.status).join(" | ") || "no FSC column"} · said not ready: ${notReady.length} · card: "${card.en}" / "${card.ar}"` };
   });
 
   await scenario(13, "Review chain: draft → in review → approved → final; edit after final → revision 2, revision 1 read-only", async () => {
