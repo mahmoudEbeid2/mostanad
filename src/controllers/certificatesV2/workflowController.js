@@ -81,7 +81,7 @@ const estimatesBody = z.object({ appearance: z.string().max(200).nullable().opti
 export const saveDesignEstimates = catchAsync(async (req, res) => ok(res, await designer.saveDesignEstimates(req.params.id, scopeOf(req), parse(estimatesBody, req.body), actorId(req))));
 
 export const compositionReview = catchAsync(async (req, res) => ok(res, await composition.getReview(req.params.id, scopeOf(req))));
-export const decideComposition = catchAsync(async (req, res) => ok(res, await composition.decide(req.params.id, scopeOf(req), Number(req.params.index), parse(z.object({ chosen: z.number().int(), reason: z.string().max(500) }), req.body), actorId(req))));
+export const decideComposition = catchAsync(async (req, res) => ok(res, await composition.decide(req.params.id, scopeOf(req), Number(req.params.index), parse(z.object({ chosen: z.number().int(), reason: z.string().max(500), confirmUnitError: z.boolean().optional() }), req.body), actorId(req))));
 
 /** GET /evidence-files/:id — the source document behind a value (its page via #page=n), the caller's company only */
 export const evidenceFile = catchAsync(async (req, res, next) => {
