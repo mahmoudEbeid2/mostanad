@@ -14,7 +14,7 @@
 // Needs the guarded stack (npm run dev:test) and the pdf2htmlex service with ?bg=svg.
 import fs from "fs";
 import path from "path";
-import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic } from "./helpers.js";
+import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic, approveCert } from "./helpers.js";
 import * as fileStore from "../../src/services/certificates/storage/fileStore.js";
 
 const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -228,8 +228,8 @@ try {
   cert = await getCert(certId);
   const capacity = cert.groups[0].capacity.min;
   assert(`30 rows → flagged overflow, ${capacity} rows fit (rowsFit)`, r.status === 200 && cert.values.constituents.flags.includes("overflow") && cert.values.constituents.rowsFit === capacity, cert.values.constituents);
-  r = await api("POST", `/certificates/${certId}/finalize`, A, { expectedVersion: ver });
-  assert("finalize with overflow → 409 CERTIFICATE_FLAGGED naming the group", r.status === 409 && r.data?.code === "CERTIFICATE_FLAGGED" && r.data.flags?.constituents?.includes("overflow"), r.data);
+  r = await api("POST", `/certificates/${certId}/review`, A, { action: "submit" });
+  assert("review with overflow → 409 CERTIFICATE_FLAGGED naming the group", r.status === 409 && r.data?.code === "CERTIFICATE_FLAGGED" && r.data.missing?.some((m) => m.field === "constituents"), r.data);
 
   r = await api("POST", `/certificates/${certId}/fields/constituents/reset`, A, { expectedVersion: ver });
   ver++;
@@ -244,8 +244,8 @@ try {
   ver++;
   const pdf = await pdfText(certId);
   assert("PDF: 1 page, A4, the row text is extractable", pdf.task?.status === "completed" && pdf.pages === 1 && Math.abs(pdf.size[0] - 595.28) < 0.35 && rows.slice(0, 3).every((x) => pdf.text.includes(squash(x.name)) && pdf.text.includes(squash(x.amount))), { pages: pdf.pages, size: pdf.size, text: pdf.text.slice(0, 120) });
-  r = await api("POST", `/certificates/${certId}/finalize`, A, { expectedVersion: ver });
-  assert("no blocking flags → finalize 200", r.status === 200, r.data);
+  r = await approveCert(certId, A, { companyId: coA.id, expectedVersion: ver });
+  assert("no blocking flags → reviewed and approved, 200", r.status === 200, r.data);
 
   console.log("\n🧪 Generation — per_invoice, rows from the invoice lines");
   const ph = await uploadTemplate(coA.id, { file: "PHARMAVET_COA.pdf", name: "PHARMAVET collective", certificateTypeId: typeId, scope: "per_invoice" });

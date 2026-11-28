@@ -293,7 +293,7 @@ export const certificateSchemas = {
   // review #8: every state change on a certificate names the version it was made on
   field: { params: idParams.extend({ key: z.string().regex(/^[a-z][a-z0-9_]{0,59}$/) }), query: companyQuery, body: expectedVersionBody },
   restore: { params: idParams.extend({ n: z.coerce.number().int().min(1) }), query: companyQuery, body: expectedVersionBody },
-  action: { params: idParams, query: companyQuery, body: expectedVersionBody },
+  action: { params: idParams, query: companyQuery, body: expectedVersionBody.extend({ expectedNumber: z.string().max(80).optional() }) }, // finalize = approve (28 Nov): the number the confirmation showed
   list: {
     query: companyQuery.extend({
       invoiceId: uuid.optional(),

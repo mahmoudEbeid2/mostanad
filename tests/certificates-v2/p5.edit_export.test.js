@@ -10,7 +10,7 @@
 import fs from "fs";
 import path from "path";
 import JSZip from "jszip";
-import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic } from "./helpers.js";
+import { api, asCompany, makeAssert, finish, createCompany, cleanupCompany, uploadTemplate, pollTask, FIXTURES, prisma, confirmStatic, approveCert } from "./helpers.js";
 import { comparePngs } from "../../src/services/certificates/engine/pixelDiff.js";
 import { rerenderGlyphDraft } from "../../src/services/certificates/certificates/editService.js";
 import * as fileStore from "../../src/services/certificates/storage/fileStore.js";
@@ -146,14 +146,18 @@ try {
     r = await api("POST", url, A, {});
     assert(`${label} without expectedVersion → 400, nothing changed`, r.status === 400 && (await getCert(add.certId)).currentVersion === 6, r.status);
     r = await api("POST", url, A, { expectedVersion: 5 });
-    assert(`${label} on a stale version → 409 VERSION_CONFLICT, nothing changed`, r.status === 409 && r.data?.code === "VERSION_CONFLICT" && (await getCert(add.certId)).currentVersion === 6, r.data);
+    // (28 Nov: finalize is the approval of a reviewed certificate — an unreviewed draft is refused before its version)
+    const code = label === "finalize" ? "REVIEW_STATE" : "VERSION_CONFLICT";
+    assert(`${label} on a stale version → 409 ${code}, nothing changed`, r.status === 409 && r.data?.code === code && (await getCert(add.certId)).currentVersion === 6, r.data);
   }
 
   console.log("\n🧪 Finalize");
   // an issue to refuse on (a character no font has): the open pH result no longer is one (28 Nov)
   r = await api("PATCH", `/certificates/${add.certId}/values`, A, { expectedVersion: 6, changes: { product_name: "ADD-\u{13000}" } });
   r = await api("POST", `/certificates/${add.certId}/finalize`, A, { expectedVersion: 7 });
-  assert("finalize with an issue → 409 CERTIFICATE_FLAGGED listing the fields", r.status === 409 && r.data?.code === "CERTIFICATE_FLAGGED" && r.data.flags?.product_name?.includes("glyph:\u{13000}"), r.data);
+  assert("finalize of a draft nobody reviewed → 409 REVIEW_STATE (28 Nov: never around the review)", r.status === 409 && r.data?.code === "REVIEW_STATE", r.data);
+  r = await api("POST", `/certificates/${add.certId}/review`, A, { action: "submit" });
+  assert("sending it to review with an issue → 409 CERTIFICATE_FLAGGED listing the field", r.status === 409 && r.data?.code === "CERTIFICATE_FLAGGED" && r.data.missing?.some((m) => m.field === "product_name"), r.data);
 
   console.log("\n🧪 PDF acceptance (§16.2) on both goldens — every field set back to the design's own sample");
   for (const [label, cert, file] of [
@@ -181,9 +185,9 @@ try {
 
   r = await api("PATCH", `/certificates/${add.certId}/values`, A, { expectedVersion: (await getCert(add.certId)).currentVersion, changes: { batch_no: "AVVS1124011", document_no: "COAAVVS1124011", product_name: "ADD-E120" } });
   const preFinal = await getCert(add.certId);
-  r = await api("POST", `/certificates/${add.certId}/finalize`, A, { expectedVersion: preFinal.currentVersion });
+  r = await approveCert(add.certId, A, { companyId: coA.id, expectedVersion: preFinal.currentVersion });
   const final = r.data?.data?.certificate;
-  assert("finalize → final, who/when recorded, PDF frozen", r.status === 200 && final.status === "final" && !!final.finalizedAt && !!final.finalPdfFileId, r.data);
+  assert("submit → pass → approve = final, who/when recorded, PDF frozen", r.status === 200 && final.status === "final" && !!final.finalizedAt && !!final.finalPdfFileId, r.data);
   const frozenVersion = await prisma.certificateVersion.findUnique({ where: { certificateId_versionNumber: { certificateId: add.certId, versionNumber: preFinal.currentVersion } } });
   assert("the frozen PDF is the current version's PDF (exported on finalize)", frozenVersion.pdfFileId === final.finalPdfFileId);
   r = await api("PATCH", `/certificates/${add.certId}/values`, A, { expectedVersion: final.currentVersion, changes: { ph_result: "4.3" } });

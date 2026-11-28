@@ -56,6 +56,20 @@ export async function api(method, url, headers = {}, body) {
   return { status: res.status, data, buffer, headers: res.headers };
 }
 
+/**
+ * A certificate made final the only way there is since 28 Nov: submit → pass the review → approve (the
+ * finalize route is the approval). The test company keeps reviewer and approver together (one test actor).
+ * → the finalize response, or the first step that refused
+ */
+export async function approveCert(certId, headers, { companyId, expectedVersion }) {
+  if (companyId) await api("PUT", `/companies/${companyId}/certificate-settings`, headers, { separateReviewer: false });
+  for (const action of ["submit", "pass"]) {
+    const r = await api("POST", `/certificates/${certId}/review`, headers, { action });
+    if (r.status !== 200) return r;
+  }
+  return api("POST", `/certificates/${certId}/finalize`, headers, { expectedVersion });
+}
+
 export function form(fields = {}, ...files) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) fd.append(k, String(v));

@@ -274,7 +274,7 @@ export async function getRequest(id, companyId) {
   const codes = inv.header?.request?.codes || DEFAULT_CODES;
   const types = await prisma.certificateType.findMany({ where: { companyId: inv.companyId, code: { in: codes } }, select: { id: true, code: true, isActive: true } });
   const typeOf = new Map(types.map((t) => [t.code, t]));
-  const certs = await prisma.certificate.findMany({ where: { invoiceId: id, status: { not: "pending" } }, include: { items: { select: { invoiceItemId: true } }, certificateType: { select: { code: true } } }, orderBy: [{ revisionNumber: "desc" }, { createdAt: "desc" }] });
+  const certs = await prisma.certificate.findMany({ where: { invoiceId: id, status: { notIn: ["pending", "void"] } }, include: { items: { select: { invoiceItemId: true } }, certificateType: { select: { code: true } } }, orderBy: [{ revisionNumber: "desc" }, { createdAt: "desc" }] });
   // which template each line × type would use, and whether it's ready
   const templates = await usableTemplates({ companyId: inv.companyId });
   const plan = selectTemplates({ invoice: { country: inv.country, brandId: inv.brandId, certificateTypeIds: types.map((t) => t.id) }, items: inv.items.filter((i) => i.productId).map((i) => ({ ...i, product: i.product })), templates });
@@ -347,7 +347,7 @@ export async function listRequests(scopeCompanyId, { companyId = null, page = 1,
         updatedAt: true,
         company: { select: { id: true, name: true } },
         items: { orderBy: { lineNo: "asc" }, select: { data: true, product: { select: { name: true, packaging: true } } } },
-        certificates: { where: { status: { notIn: ["pending", "superseded"] } }, select: { status: true, certificateType: { select: { code: true } } } },
+        certificates: { where: { status: { notIn: ["pending", "superseded", "void"] } }, select: { status: true, certificateType: { select: { code: true } } } },
       },
     }),
   ]);

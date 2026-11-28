@@ -60,9 +60,19 @@ export const addPackVariant = catchAsync(async (req, res) => ok(res, await reque
 
 export const generateRequest = catchAsync(async (req, res) => ok(res, await requests.generateRequest(req.params.id, scopeOf(req), actorId(req)), 202));
 
-const reviewBody = z.object({ action: z.enum(["submit", "pass", "return", "authorize", "override_spec"]), field: z.string().max(80).optional(), comment: z.string().max(1000).optional(), expectedVersion: z.number().int().optional() });
+const reviewBody = z.object({ action: z.enum(["submit", "pass", "return", "authorize", "override_spec"]), field: z.string().max(80).optional(), comment: z.string().max(1000).optional(), expectedVersion: z.number().int().optional(), expectedNumber: z.string().max(80).optional() });
 export const reviewAction = catchAsync(async (req, res) => ok(res, { certificate: await review.reviewAction(req.params.id, scopeOf(req), actorId(req), parse(reviewBody, req.body)) }));
-export const reviewChecks = catchAsync(async (req, res) => ok(res, await review.reviewChecks(req.params.id, scopeOf(req))));
+export const reviewChecks = catchAsync(async (req, res) => ok(res, await review.reviewChecks(req.params.id, scopeOf(req), actorId(req))));
+
+// 28 Nov prod test: who may approve, and the numbers given (voided ones kept in the log)
+const ownCompany = (req) => {
+  if (req.company && req.params.id !== req.company.id) throw new AppError("Company not found!", 404);
+  return req.company ? req.company.id : req.params.id;
+};
+export const getCertificateSettings = catchAsync(async (req, res) => ok(res, await review.getCertificateSettings(ownCompany(req))));
+export const setCertificateSettings = catchAsync(async (req, res) => ok(res, await review.setCertificateSettings(ownCompany(req), parse(z.object({ separateReviewer: z.boolean().nullable() }), req.body))));
+export const voidNumber = catchAsync(async (req, res) => ok(res, { number: await review.voidNumber(ownCompany(req), actorId(req), parse(z.object({ number: z.string().min(1).max(80), reason: z.string().min(1).max(500) }), req.body)) }));
+export const numberLog = catchAsync(async (req, res) => ok(res, { numbers: await review.numberLog(ownCompany(req)) }));
 export const revise = catchAsync(async (req, res) => ok(res, { certificate: await review.revise(req.params.id, scopeOf(req), actorId(req)) }, 201));
 export const changes = catchAsync(async (req, res) => ok(res, await review.changes(req.params.id, scopeOf(req))));
 

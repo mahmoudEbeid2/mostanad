@@ -2,6 +2,7 @@ import catchAsync from "../../utils/catchAsync.js";
 import * as batchService from "../../services/certificates/generation/batchService.js";
 import * as certificateService from "../../services/certificates/certificates/certificateService.js";
 import * as editService from "../../services/certificates/certificates/editService.js";
+import * as reviewService from "../../services/certificates/workflow/reviewService.js";
 import { getMetrics } from "../../services/certificates/maintenance/maintenanceService.js";
 import { companyFor, scopeOf, actorId, sendCertHtml, mayDo } from "./requestScope.js";
 
@@ -83,8 +84,10 @@ export const getPdf = catchAsync(async (req, res) => {
   sendFile(res, await editService.getPdf(req.params.id, scopeOf(req), req.validatedQuery?.version));
 });
 
+// 28 Nov prod test: finalize is the approval of a reviewed certificate — never a way around the review
 export const finalize = catchAsync(async (req, res) => {
-  const certificate = await editService.finalize(req.params.id, scopeOf(req), actorId(req), req.body || {});
+  const { expectedVersion, expectedNumber } = req.body || {};
+  const certificate = await reviewService.reviewAction(req.params.id, scopeOf(req), actorId(req), { action: "authorize", expectedVersion, expectedNumber: typeof expectedNumber === "string" ? expectedNumber : null });
   res.status(200).json({ status: "success", data: { certificate } });
 });
 

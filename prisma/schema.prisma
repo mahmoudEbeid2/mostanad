@@ -79,6 +79,7 @@ model Company {
   experimentMode   Boolean   @default(false) @map("experiment_mode") // PART 3: the certificate policy off — every certificate made is a locked sample
   experimentModeBy String?   @map("experiment_mode_by")
   experimentModeAt DateTime? @map("experiment_mode_at")
+  certificateSettings Json? @map("certificate_settings") // { separateReviewer?: boolean } (28 Nov prod test)
   defaultCertificateTypeIds Json? @map("default_certificate_type_ids") // used when an invoice upload sends no choice; same meaning as Invoice.certificateTypeIds
   isActive   Boolean  @default(true) @map("is_active")
   createdAt  DateTime @default(now()) @map("created_at")
@@ -1914,6 +1915,10 @@ model DocumentNumber {
   number        String
   certificateId String?  @map("certificate_id")
   createdAt     DateTime @default(now()) @map("created_at")
+  // voided (28 Nov prod test): kept in the log, never given again
+  voidedAt        DateTime? @map("voided_at")
+  voidedByUserId  String?   @map("voided_by_user_id")
+  voidReason      String?   @map("void_reason")
 
   @@unique([companyId, number])
   @@map("document_numbers")

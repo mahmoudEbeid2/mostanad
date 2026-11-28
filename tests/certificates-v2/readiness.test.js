@@ -105,13 +105,13 @@ try {
   const vals = cert?.versions[0]?.values || {};
   const html = cert?.versions[0]?.htmlFileId ? (await prisma.storedFile.findUnique({ where: { id: cert.versions[0].htmlFileId } })) && (await (await import("../../src/services/certificates/storage/fileStore.js")).readText(cert.versions[0].htmlFileId)) : "";
   const blanks = Object.entries(vals).filter(([k]) => k !== "product_name");
-  // (28 Nov: on a COA a result nobody gave is an empty cell flagged no_result — never blocking)
+  // (28 Nov: on a COA a result nobody gave is an empty cell flagged no_result — a missing item since the prod test)
   assert("the draft: Product name CALCIUT; every batch / date blank and flagged missing, every result an empty no_result cell", vals.product_name?.value === "CALCIUT" && blanks.length === extra.length && blanks.every(([, x]) => x.value === "" && ((x.flags || []).includes("missing") || (x.flags || []).includes("no_result"))) && blanks.some(([, x]) => (x.flags || []).includes("no_result")), Object.fromEntries(blanks.map(([k, x]) => [k, `${x.value}|${(x.flags || []).join(",")}`])));
   const samples = ["HSPhar02509001", "09/2028", "09/2025", "ANTIBIOTIC", "Doxycycline", "2.6", "102.0%", "1KG"];
   const shown = String(html || "").replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ");
   assert("…and none of the sample product's values is printed on it", shown.length > 100 && samples.every((t) => !new RegExp(`(^|[^\d.])${t.replace(/[.]/g, "\.")}(?![\d])`).test(shown)), samples.filter((t) => shown.includes(t)));
-  x = await api("POST", `/certificates/${cert.id}/finalize`, A, { expectedVersion: cert.currentVersion });
-  assert("finalize refused while those are blank", x.status === 409 && x.data?.code === "CERTIFICATE_FLAGGED", x.data);
+  x = await api("POST", `/certificates/${cert.id}/review`, A, { action: "submit" });
+  assert("review (and so approval) refused while those are blank", x.status === 409 && x.data?.code === "CERTIFICATE_FLAGGED", x.data);
 
   console.log("\nExpress: open places become blank fields before prepare");
   const up2 = await uploadTemplate(co.id, { file: "PHARMAVET_COA.pdf", name: "Express COA", certificateTypeId: coa.id, country: "OM" });

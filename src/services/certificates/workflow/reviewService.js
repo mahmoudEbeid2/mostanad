@@ -1,7 +1,7 @@
 import { prisma } from "../../../lib/prisma.js";
 import { CertError, notFound } from "../errors.js";
 import { isBlocking } from "../generation/batchService.js";
-import { finalize, duplicate, liveFlagCount } from "../certificates/editService.js";
+import { finalize, duplicate, liveFlagCount, numberPreview } from "../certificates/editService.js";
 import { assertNotSample } from "../experiment/experimentMode.js";
 
 // Review → authorization → approval (client workflow §5): a draft with nothing missing is sent to
@@ -36,7 +36,7 @@ const numberIn = (v) => {
  * results outside their specification (the recorded value is kept as it is, never "fixed").
  * → { missing: [{ field, label }], outOfSpec: [{ field, label, value, spec }], comments: [...] }
  */
-export async function reviewChecks(id, companyId) {
+export async function reviewChecks(id, companyId, userId = null) {
   const c = await load(id, companyId);
   const [v, fields] = await Promise.all([
     c.currentVersion ? prisma.certificateVersion.findFirst({ where: { certificateId: id, versionNumber: c.currentVersion }, select: { values: true } }) : null,
@@ -56,17 +56,86 @@ export async function reviewChecks(id, companyId) {
     if (!range || n === null) continue;
     if ((range.min !== undefined && n < range.min) || (range.max !== undefined && n > range.max)) outOfSpec.push({ field: f.key, label: f.label, value, spec });
   }
-  return { status: c.status, reviewStatus: c.reviewStatus, missing, outOfSpec, comments: c.reviewComments || [] };
+  // what approving issues (the confirmation says it: "issues COCAF26011002 and makes the certificate final")
+  // sameReviewer: this user passed the review and the company keeps reviewer and approver apart
+  const approval = c.status === "draft" ? { number: await numberPreview(c).catch(() => null), sameReviewer: !!(userId && (await approverBlocked(c, userId))) } : null;
+  return { status: c.status, reviewStatus: c.reviewStatus, missing, outOfSpec, comments: c.reviewComments || [], approval };
 }
+
+/**
+ * Whether the approver must be another person than the reviewer (28 Nov prod test). The company's setting
+ * (certificateSettings.separateReviewer); unset → on when more than one person can sign for the company:
+ * its own login and the active system users.
+ */
+export async function reviewerMustDiffer(companyId) {
+  const co = await prisma.company.findUnique({ where: { id: companyId }, select: { certificateSettings: true } });
+  const set = co?.certificateSettings?.separateReviewer;
+  if (typeof set === "boolean") return set;
+  return 1 + (await prisma.user.count({ where: { isActive: true } })) > 1;
+}
+
+/** Who passed the review of this certificate (its latest pass), or null */
+const reviewerOf = (c) => [...(c.reviewComments || [])].reverse().find((x) => x.action === "passed")?.byUserId || null;
+
+/** The approver is the reviewer and the company keeps them apart → the reviewer's id (null userId: who passed it); else null */
+async function approverBlocked(c, userId) {
+  const reviewer = reviewerOf(c);
+  if (!reviewer || c.reviewStatus !== "awaiting_authorization" || !(await reviewerMustDiffer(c.companyId))) return null;
+  return userId === null || userId === reviewer ? reviewer : null;
+}
+
+/** PUT /companies/:id/certificate-settings { separateReviewer: boolean | null } */
+export async function setCertificateSettings(companyId, { separateReviewer }) {
+  const co = await prisma.company.findUnique({ where: { id: companyId }, select: { certificateSettings: true } });
+  if (!co) throw notFound("Company");
+  const next = { ...(co.certificateSettings || {}), separateReviewer: typeof separateReviewer === "boolean" ? separateReviewer : null };
+  await prisma.company.update({ where: { id: companyId }, data: { certificateSettings: next } });
+  return getCertificateSettings(companyId);
+}
+
+/** GET /companies/:id/certificate-settings → { separateReviewer: set | null, effective } */
+export async function getCertificateSettings(companyId) {
+  const co = await prisma.company.findUnique({ where: { id: companyId }, select: { certificateSettings: true } });
+  if (!co) throw notFound("Company");
+  const set = co.certificateSettings?.separateReviewer;
+  return { separateReviewer: typeof set === "boolean" ? set : null, effective: await reviewerMustDiffer(companyId) };
+}
+
+/**
+ * POST /companies/:id/numbering/void { number, reason } — a number given by mistake (a test): it stays in
+ * the log, marked voided, and is never given again (the counter never goes back; a person's counter never
+ * goes below a number in the log). The final certificate that carried it is void; a revision of it that
+ * still carries the number gets a new one when approved.
+ */
+export async function voidNumber(companyId, userId, { number, reason }) {
+  const why = String(reason || "").trim();
+  if (!why) throw new CertError("REASON_REQUIRED", "Say why the number is voided", 400);
+  const row = await prisma.documentNumber.findFirst({ where: { companyId, number: String(number || "").trim() } });
+  if (!row) throw notFound("Document number");
+  if (row.voidedAt) throw new CertError("ALREADY_VOIDED", `${row.number} is voided already`, 409);
+  await prisma.$transaction(async (tx) => {
+    await tx.documentNumber.update({ where: { id: row.id }, data: { voidedAt: new Date(), voidedByUserId: userId || null, voidReason: why.slice(0, 500) } });
+    if (row.certificateId) {
+      const c = await tx.certificate.findUnique({ where: { id: row.certificateId }, select: { status: true, reviewComments: true } });
+      if (c?.status === "final") await tx.certificate.update({ where: { id: row.certificateId }, data: { status: "void", reviewComments: [...(c.reviewComments || []), { action: "voided", number: row.number, comment: why.slice(0, 500), byUserId: userId || null, at: now() }] } });
+    }
+  });
+  return prisma.documentNumber.findUnique({ where: { id: row.id } });
+}
+
+/** The company's numbers given, voided ones included (the numbering log) */
+export const numberLog = (companyId, { take = 200 } = {}) => prisma.documentNumber.findMany({ where: { companyId }, orderBy: { createdAt: "desc" }, take, select: { number: true, certCode: true, certificateId: true, createdAt: true, voidedAt: true, voidReason: true, voidedByUserId: true } });
 
 /**
  * POST /certificates/:id/review { action: submit | pass | return | authorize, field?, comment?, expectedVersion? }
  *   submit    draft (nothing missing) → in review
  *   pass      in review → awaiting authorization
  *   return    in review / awaiting authorization → back to the draft, with a comment on ONE field
- *   authorize awaiting authorization → approved (finalize)
+ *   authorize awaiting authorization → approved and final («Approve & finalize»: the number is issued, the PDF frozen)
+ *             — never by the person who passed the review when the company keeps them apart; expectedNumber:
+ *             the number the confirmation showed (another approval took it meanwhile → asked again)
  */
-export async function reviewAction(id, companyId, userId, { action, field = null, comment = null, expectedVersion } = {}) {
+export async function reviewAction(id, companyId, userId, { action, field = null, comment = null, expectedVersion, expectedNumber = null } = {}) {
   const c = await load(id, companyId);
   if (c.status === "final") throw new CertError("CERTIFICATE_FINAL", "This certificate is approved — revise it to change it", 409);
   if (c.status !== "draft") throw new CertError("CERTIFICATE_NOT_READY", `This certificate is ${c.status}`, 409);
@@ -92,8 +161,13 @@ export async function reviewAction(id, companyId, userId, { action, field = null
   }
   if (action === "authorize") {
     assertNotSample(c);
-    if (c.reviewStatus !== "awaiting_authorization") throw new CertError("REVIEW_STATE", "Pass the review first", 409);
-    await finalize(id, companyId, userId, { expectedVersion: expectedVersion ?? c.currentVersion });
+    if (c.reviewStatus !== "awaiting_authorization") throw new CertError("REVIEW_STATE", "Send it to review and pass the review first — a certificate is approved only after its review", 409);
+    if (await approverBlocked(c, userId)) throw new CertError("SAME_REVIEWER", "You passed this review — another user approves it", 409);
+    if (expectedNumber) {
+      const next = await numberPreview(c);
+      if (next && next.number !== expectedNumber) throw new CertError("NUMBER_CHANGED", `The number is now ${next.number} (another certificate took ${expectedNumber}) — confirm again`, 409, { number: next.number });
+    }
+    await finalize(id, companyId, userId, { expectedVersion: expectedVersion ?? c.currentVersion, approved: true });
     return set({ reviewStatus: null, reviewComments: [...comments, { action: "authorized", byUserId: userId, at: now() }] });
   }
   // Phase 3: a result outside its specification is approved only with a written reason, for this version

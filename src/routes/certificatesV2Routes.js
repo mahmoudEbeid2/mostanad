@@ -182,6 +182,10 @@ router.patch("/certificate-requests/:id", guard("create_certificates"), workflow
 router.get("/companies/:id/numbering", guard("read_certificates"), workflow.getNumbering);
 router.get("/entity-company/:type/:id", guard("read_certificates"), workflow.entityCompany);
 router.put("/companies/:id/numbering/:code", guard("update_certificate_templates"), workflow.setNumbering);
+router.get("/companies/:id/certificate-settings", guard("read_certificates"), workflow.getCertificateSettings);
+router.put("/companies/:id/certificate-settings", guard("update_certificate_templates"), workflow.setCertificateSettings);
+router.get("/companies/:id/numbering/log", guard("read_certificates"), workflow.numberLog);
+router.post("/companies/:id/numbering/void", guard("update_certificate_templates"), workflow.voidNumber);
 router.post("/certificates/:id/review", guard("update_certificates"), workflow.reviewAction);
 router.get("/certificates/:id/review-checks", guard("read_certificates"), workflow.reviewChecks);
 router.post("/certificates/:id/revise", guard("update_certificates"), workflow.revise);

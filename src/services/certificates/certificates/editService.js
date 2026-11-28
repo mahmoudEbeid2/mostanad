@@ -8,7 +8,7 @@ import * as renderer from "../engine/rendererClient.js";
 import { enqueueTask, QUEUES } from "../jobs/queues.js";
 import { resolveGroup } from "../generation/valueResolver.js";
 import { loadDesign, certificateContext, countBlocking, emptyFlags, isBlocking, loadBatch, renderDesign, plainFields, groupValue, resolveWithNeed, NUMBER_ON_FINALIZE, engineFlags, typeCodeOf } from "../generation/batchService.js";
-import { allocateDocNumber } from "../generation/docNumbers.js";
+import { allocateDocNumber, schemeFor, codeOf, formatNumber, nextSeq } from "../generation/docNumbers.js";
 import { PRINTABLE } from "../dataNeeds/dataNeedsService.js";
 import { getDictionary, pathSynonymMap } from "../dictionary/dataDictionary.js";
 import { MAX_GROUP_ROWS } from "../templates/fieldService.js";
@@ -345,9 +345,12 @@ async function numberOnFinalize(cert, userId) {
   const places = plainFields(design).filter((f) => f.source?.kind === "docnumber");
   if (!places.length) return null;
   const current = await currentVersionRow(cert);
-  const empty = places.filter((f) => !String(current.values?.[f.key]?.value ?? "").trim());
+  // a voided number (a test, 28 Nov) is never issued again — a revision that still carries it gets a new one
+  const printed = (f) => String(current.values?.[f.key]?.value ?? "").trim();
+  const voided = new Set((await prisma.documentNumber.findMany({ where: { companyId: cert.companyId, voidedAt: { not: null }, number: { in: places.map(printed).filter(Boolean) } }, select: { number: true } })).map((r) => r.number));
+  const empty = places.filter((f) => !printed(f) || voided.has(printed(f)));
   if (!empty.length) return null;
-  const claimed = await prisma.documentNumber.findFirst({ where: { certificateId: cert.id }, orderBy: { createdAt: "asc" }, select: { number: true } });
+  const claimed = await prisma.documentNumber.findFirst({ where: { certificateId: cert.id, voidedAt: null }, orderBy: { createdAt: "asc" }, select: { number: true } });
   const type = await prisma.certificateType.findUnique({ where: { id: cert.certificateTypeId }, select: { code: true } });
   const number = claimed?.number || (await allocateDocNumber(cert.companyId, type?.code, new Date(), cert.id));
   const values = structuredClone(current.values || {});
@@ -373,8 +376,31 @@ export async function liveFlagCount(cert) {
   return n;
 }
 
-/** POST /certificates/:id/finalize — refuses while blocking flags remain; freezes the PDF. */
-export async function finalize(id, companyId, userId, { expectedVersion } = {}) {
+/**
+ * The number approving this certificate issues, nothing claimed (the approval's confirmation, 28 Nov):
+ * → { number, certCode, given: true when it already carries / claimed it } | null (its design prints no number)
+ */
+export async function numberPreview(cert) {
+  const design = await loadDesign(new Map(), cert.templateVersionId);
+  const places = plainFields(design).filter((f) => f.source?.kind === "docnumber");
+  if (!places.length) return null;
+  const type = await prisma.certificateType.findUnique({ where: { id: cert.certificateTypeId }, select: { code: true } });
+  const current = cert.currentVersion ? await currentVersionRow(cert) : null;
+  const printed = places.map((f) => String(current?.values?.[f.key]?.value ?? "").trim()).find(Boolean);
+  if (printed && !(await prisma.documentNumber.findFirst({ where: { companyId: cert.companyId, number: printed, voidedAt: { not: null } }, select: { id: true } }))) return { number: printed, certCode: type?.code || null, given: true };
+  const claimed = await prisma.documentNumber.findFirst({ where: { certificateId: cert.id, voidedAt: null }, orderBy: { createdAt: "asc" }, select: { number: true } });
+  if (claimed) return { number: claimed.number, certCode: type?.code || null, given: true };
+  const s = await schemeFor(cert.companyId, codeOf(type?.code));
+  return { number: formatNumber(s.pattern, nextSeq(s)), certCode: type?.code || null, given: false };
+}
+
+/**
+ * Finalize (freeze the PDF, give the number) — only as the approval of a reviewed certificate (28 Nov
+ * prod test: "Finalize" skipped the review). reviewService's authorize calls it with { approved: true };
+ * POST /certificates/:id/finalize is that approval too (the controller routes it there).
+ */
+export async function finalize(id, companyId, userId, { expectedVersion, approved = false } = {}) {
+  if (!approved) throw new CertError("REVIEW_REQUIRED", "A certificate is made final only by approving it after its review", 409);
   const cert = await loadCertificate(id, companyId);
   assertNotSample(cert); // PART 3: an experiment sample is never approved — the mode turned off later doesn't change it
   assertEditable(cert);
