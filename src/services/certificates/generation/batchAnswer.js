@@ -426,6 +426,37 @@ const LABEL_AR = [
   [/^(.+) specification$/i, (m) => `مواصفة ${m[1]}`],
 ];
 /** A template field's label → Arabic (a known label), else the label itself (never its key) */
+/**
+ * Where a stored value came from, for the card (28 Nov prod test: "filled on every certificate: Batch size,
+ * pH result…" while they were empty) → { kind: file | product | company | request | person | data_check |
+ * estimate | date | rule | other, file?, page? } | null (fixed text / the number — nothing was filled)
+ */
+export function whereFrom(v) {
+  const p = v?.provenance || {};
+  if (p.file || p.fileName) return { kind: "file", file: p.file || p.fileName, page: p.page ?? null };
+  if (p.estimated || (v?.flags || []).includes("estimated")) return { kind: "estimate" };
+  if (["manual", "chat"].includes(v?.origin)) return { kind: "person" };
+  if (v?.origin === "data_check") return { kind: "data_check" };
+  if (p.kind === "rule" || p.kind === "computed") return { kind: "rule" };
+  const k = v?.source?.kind;
+  if (k === "static" || k === "docnumber") return null;
+  return { kind: { product: "product", company: "company", invoice: "request", item: "request", today: "date" }[k] || "other" };
+}
+
+/** A version's filled places grouped by where they came from → [{ from, fields: [label] }] (empty ones never listed) */
+export function filledFrom(values, labelOf) {
+  const groups = new Map();
+  for (const [k, v] of Object.entries(values || {})) {
+    const has = v?.kind === "group" ? (v.rows || []).length > 0 : String(v?.value ?? "").trim() !== "";
+    if (!has) continue;
+    const from = whereFrom(v);
+    if (!from) continue;
+    const id = JSON.stringify(from);
+    groups.set(id, { from, fields: [...new Set([...(groups.get(id)?.fields || []), labelOf(k)])] });
+  }
+  return [...groups.values()];
+}
+
 export function fieldLabelAr(f) {
   const label = String(f?.label || "").trim();
   for (const [re, ar] of LABEL_AR) {

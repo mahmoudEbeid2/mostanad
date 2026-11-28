@@ -11,7 +11,7 @@ import { harvestGate, HARVEST_WAIT_MS } from "../harvest/harvestAi.js";
 import { createRequest, addToRequest, conversationRequest, sameFilesRequest } from "../certificates/workflow/requestService.js";
 import { startGeneration, isBlocking } from "../certificates/generation/batchService.js";
 import { inferProductGaps } from "../harvest/harvestInfer.js";
-import { fromDocuments, missingFor, missingMessageAr, setRequestConsignee, fieldLabelAr } from "../certificates/generation/batchAnswer.js";
+import { fromDocuments, missingFor, missingMessageAr, setRequestConsignee, fieldLabelAr, filledFrom } from "../certificates/generation/batchAnswer.js";
 import { numberingQuestionAr } from "../certificates/generation/docNumbers.js";
 import { KNOWN_TYPES, findType } from "../certificates/templates/fromFiles.js";
 import { createType } from "../certificates/types/certificateTypeService.js";
@@ -21,7 +21,7 @@ import { productTableFrom, numberedTable } from "../certificates/templates/produ
 import { partyFields, splitPartyBlock } from "../certificates/templates/partyBlocks.js";
 import { splitNamePack, samePack } from "../certificates/matching/packNormalizer.js";
 import { brandScore } from "../brandMatch.js";
-import { emptyResultKeys, rowName, emptyResultsLineAr } from "../certificates/labResults/emptyResults.js";
+import { emptyResultKeys, rowName, emptyResultsLineAr, emptyResultsBlock } from "../certificates/labResults/emptyResults.js";
 
 /**
  * Readiness (26 Nov): an automatic template's places that look variable and that no field
@@ -624,11 +624,19 @@ async function collect(batch, ex) {
     // what really blocks (a missing / sample value, a layout issue) by its Arabic label — never an optional row
     // the product doesn't use, an estimate or a fallback glyph (27 Nov QA: "comp 2 name … comp 18 unit")
     const labels = new Map((await prisma.templateField.findMany({ where: { versionId: c.templateVersionId }, select: { key: true, label: true } })).map((f) => [f.key, f]));
-    const blanks = [...new Set(Object.entries(v?.values || {}).filter(([, x]) => (x?.flags || []).some(isBlocking)).map(([k]) => fieldLabelAr(labels.get(k) || { key: k })))];
+    const groupLabels = new Map((await prisma.templateGroup.findMany({ where: { versionId: c.templateVersionId }, select: { key: true, label: true } })).map((g) => [g.key, g]));
+    const blankKeys = Object.entries(v?.values || {}).filter(([, x]) => (x?.flags || []).some(isBlocking)).map(([k]) => k);
+    const blanks = [...new Set(blankKeys.map((k) => fieldLabelAr(labels.get(k) || groupLabels.get(k) || { key: k })))];
+    // 28 Nov prod test: exactly what was filled, from where, and what is still empty — the same data as the
+    // request's missing list (an empty COA result is one of them); English labels as the design names them
+    const labelEn = (k) => (labels.get(k) || groupLabels.get(k))?.label || k.replace(/_/g, " ");
+    const filled = filledFrom(v?.values, labelEn);
+    const stillEmpty = [...new Set(blankKeys.map(labelEn))];
     const products = c.product ? [c.product.name] : c.items.map((i) => i.invoiceItem?.product?.name).filter(Boolean);
     // 28 Nov (owner): a COA's results nobody gave stay empty cells — the card says which, in one line
-    const emptyResults = emptyResultKeys(v?.values).map((k) => rowName(labels.get(k) || { key: k }));
-    list.push({ id: c.id, type: c.certificateType.code, products, status: c.status, error: c.error, blanks, emptyResults, emptyResultsAr: emptyResultsLineAr(emptyResults), ...(c.isExperimentSample ? { experiment: true } : {}) });
+    // (the override's informational line only — by default an empty result is listed with the missing items)
+    const emptyResults = emptyResultsBlock() ? [] : emptyResultKeys(v?.values).map((k) => rowName(labels.get(k) || { key: k }));
+    list.push({ id: c.id, type: c.certificateType.code, products, status: c.status, error: c.error, blanks, stillEmpty, filled, emptyResults, emptyResultsAr: emptyResultsLineAr(emptyResults), ...(c.isExperimentSample ? { experiment: true } : {}) });
     await record(batch.id, "certificate", { id: c.id, name: `${c.certificateType.code} — ${products.join(", ")}` }, c.companyId);
   }
   ex.certificates = list;
@@ -654,6 +662,11 @@ async function collect(batch, ex) {
   const emptyIn = missing.filter((m) => m.empty?.length).length;
   const gaps = [...(missing.some((m) => m.items.length) ? [`ناقص: ${missing.reduce((n, m) => n + m.items.length, 0)} خانة في ${missing.filter((m) => m.items.length).length} شهادة`] : []), ...(emptyIn ? [`نتايج ناقصة في ${emptyIn} شهادة`] : [])];
   ex.replyAr = [`قريت ${files} ملف`, `شركة ${company?.name || "—"}`, `${products.size} منتج`, `${ready} شهادة جاهزة`, ...(gaps.length ? gaps : ["مفيش حاجة ناقصة"]), ...ex.notMade.map((n) => n.ar)].join(" — ");
+  // the same line in English (the card follows the UI language — 28 Nov prod test)
+  const items = ex.missing.items;
+  const certsMissing = ex.missing.certificates;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  ex.replyEn = [`Read ${plural(files, "file", "files")}`, `company ${company?.name || "—"}`, plural(products.size, "product", "products"), `${plural(ready, "certificate", "certificates")} ready`, items ? `${plural(items, "item", "items")} still missing on ${plural(certsMissing, "certificate", "certificates")}` : emptyIn ? `results missing on ${plural(emptyIn, "certificate", "certificates")}` : "nothing missing", ...ex.notMade.map((n) => n.en).filter(Boolean)].join(" — ");
   return true;
 }
 
