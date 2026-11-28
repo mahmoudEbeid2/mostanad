@@ -10,7 +10,7 @@ import { sanitizeOutput, claimsAction, isReadOnlyQuestion, preparedSomething, NO
 import { prisma } from "../../../lib/prisma.js";
 import { replayText, toolRecord } from "./history.js";
 import { stepLabelAr } from "../cardArabic.js";
-import { expressDrop, expressDropAnswer, templateToolsAllowed, TEMPLATE_TOOLS } from "./dropRoute.js";
+import { expressDrop, expressDropAnswer, templateToolsAllowed, TEMPLATE_TOOLS, namesRequest } from "./dropRoute.js";
 
 // The assistant's agent loop (C0): message + history + context + tool list →
 // model → tool calls → run them as the caller → results back → repeat until
@@ -187,7 +187,7 @@ export async function runAgent({ text, history = [], ctx, generate, onEvent = ()
     const args = { attachmentIds: ctx.attachments.map((a) => a.id), express: true, ...(drop.certificateTypes.length ? { certificateTypes: drop.certificateTypes } : {}), ...(drop.productNames.length ? { productNames: drop.productNames } : {}) };
     onEvent({ type: "tool_start", tool: "start_intake", label: getTool("start_intake")?.label || "start_intake", labelAr: stepLabelAr(getTool("start_intake")?.label), args });
     const result = await runTool("start_intake", args, { ...ctx, offered: new Set(["start_intake"]) });
-    const entry = { name: "start_intake", label: getTool("start_intake")?.label || "start_intake", labelAr: stepLabelAr(getTool("start_intake")?.label), args, ok: result.ok, status: result.status, error: result.error || null, companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), routedByCode: true, ...(result.ok && result.data?.intakeBatchId ? { card: "intake" } : {}) };
+    const entry = { name: "start_intake", label: getTool("start_intake")?.label || "start_intake", labelAr: stepLabelAr(getTool("start_intake")?.label), args, ok: result.ok, status: result.status, error: chipError(result), companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), routedByCode: true, ...(result.ok && result.data?.intakeBatchId ? { card: "intake" } : {}) };
     toolCalls.push(entry);
     onEvent({ type: "tool_end", ...entry });
     if (result.ok && result.data?.intakeBatchId) {
@@ -198,6 +198,31 @@ export async function runAgent({ text, history = [], ctx, generate, onEvent = ()
     }
     // it failed (no files after all…): the model answers with the error in its context
     contents.push({ role: "user", parts: [{ text: `[system] start_intake failed: ${result.error}` }] });
+  }
+
+  // a certificate request by product names with no file (28 Nov prod test): the names are looked up by code
+  // (each on its own — a name in several packs is a choice), and the model goes straight to the no-invoice tool
+  const named = drop ? null : namesRequest(text, ctx);
+  if (named) {
+    const found = [];
+    for (const q of named.productNames) {
+      const args = { queries: [q] };
+      onEvent({ type: "tool_start", tool: "search_products", label: getTool("search_products")?.label || "search_products", labelAr: stepLabelAr(getTool("search_products")?.label), args });
+      const result = await runTool("search_products", args, { ...ctx, offered: new Set(["search_products"]) });
+      const d = result.ok ? result.data : null;
+      const choices = d && (d.verdict === "close" || d.several) && d.results.length ? d.results.map((r) => ({ id: r.productId, name: r.name, productCode: r.productCode, pack: r.pack || null, company: r.company || null })) : undefined;
+      const entry = { name: "search_products", label: getTool("search_products")?.label || "search_products", labelAr: stepLabelAr(getTool("search_products")?.label), args, ok: result.ok, status: result.status, error: chipError(result), companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), routedByCode: true, ...(choices ? { choices } : {}) };
+      toolCalls.push(entry);
+      onEvent({ type: "tool_end", ...entry });
+      if (d) {
+        collectRefs(d, turnRefs);
+        turnFacts.push(...factsOf(d));
+      }
+      const top = d?.results?.[0];
+      found.push(!d || d.verdict === "none" ? `${q}: nothing matched` : d.verdict === "exact" && !d.several ? `${q}: exact — productId ${top.productId} (${top.name}${top.pack ? ` ${top.pack}` : ""})` : `${q}: NOT clear — ${d.packsOfOne ? `${d.packsOfOne.packs.length} packs (${d.packsOfOne.packs.join(", ")})` : `${d.results.length} candidates`}; the person is shown buttons: ask which`);
+    }
+    guardEvents.push({ type: "names_request_routed", names: named.productNames.length });
+    contents.push({ role: "user", parts: [{ text: `[system] This message is a certificate request by product NAMES with no files — never ask for files. Types asked: ${named.certificateTypes.join(", ") || "the company's usual ones"}. The names, looked up:\n${found.join("\n")}\nIf every name is exact, call list_certificate_types and then generate_certificates_for_products (no invoice) with those productIds. If any is not clear, ask only about those (one short question), nothing else.` }] });
   }
 
   onEvent({ type: "status", text: "Thinking…" });
@@ -341,7 +366,7 @@ export async function runAgent({ text, history = [], ctx, generate, onEvent = ()
         }
       }
       const choices = name === "search_products" && result.ok && (result.data?.verdict === "close" || result.data?.several) && result.data.results.length ? result.data.results.map((r) => ({ id: r.productId, name: r.name, productCode: r.productCode, pack: r.pack || null, company: r.company || null })) : undefined;
-      const entry = { name, label: getTool(name)?.label || name, labelAr: stepLabelAr(getTool(name)?.label), args: call.args || {}, ok: result.ok, status: result.status, error: result.error || null, companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), ...(result.ok && result.data?.nextPage ? { nextPage: result.data.nextPage } : {}), ...(choices ? { choices } : {}), ...(result.ok && result.data?.draft?.id ? { draftId: result.data.draft.id } : {}), ...(result.ok && result.data?.intakeBatchId ? { card: "intake" } : {}) };
+      const entry = { name, label: getTool(name)?.label || name, labelAr: stepLabelAr(getTool(name)?.label), args: call.args || {}, ok: result.ok, status: result.status, error: chipError(result), companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), ...(result.ok && result.data?.nextPage ? { nextPage: result.data.nextPage } : {}), ...(choices ? { choices } : {}), ...(result.ok && result.data?.draft?.id ? { draftId: result.data.draft.id } : {}), ...(result.ok && result.data?.intakeBatchId ? { card: "intake" } : {}) };
       if (!result.ok && !result.repeat) failed.set(key, result.error);
       // a call refused for its arguments (or repeated) costs nothing from the budget
       if (name !== LOAD_TOOLS && !result.repeat && !(!result.ok && /^Invalid arguments/.test(result.error || ""))) {
@@ -372,13 +397,18 @@ async function fallbackProposal(text, ctx, toolCalls) {
   const codes = codesIn(text);
   const args = { batchId: drop.id, ...(codes.length ? { certificateTypes: codes } : {}), ...(ctx.actor.kind === "user" && companyId ? { companyId } : {}) };
   const result = await runTool("use_files_as_templates", args, { ...ctx, ...(companyId && !ctx.scope?.companyId ? { scope: { ...(ctx.scope || {}), companyId } } : {}) });
-  toolCalls.push({ name: "use_files_as_templates", label: getTool("use_files_as_templates")?.label || "use_files_as_templates", args, ok: result.ok, status: result.status, error: result.error || null, companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), proposedByGuard: true });
+  toolCalls.push({ name: "use_files_as_templates", label: getTool("use_files_as_templates")?.label || "use_files_as_templates", args, ok: result.ok, status: result.status, error: chipError(result), companyId: result.companyId ?? null, ms: result.ms, summary: summarize(result), proposedByGuard: true });
   return { card: result.ok && (result.status === "needs_confirmation" || !!result.data?.actionId), hasFiles };
 }
 
 /** A short line about a tool result, for the chips in the UI and the stored message. */
+// what a step's chip may show when it failed: words for the person, never a tool's instructions to the model
+// (28 Nov prod test: the chip read «Tell the user to attach them…»). The model still reads the full error.
+const CHIP_ERROR = { no_files: "No files attached", names_without_files: "No files — looking the names up instead", not_found: "Not found", no_template: "No ready template", company_required: "Choose the company", invalid: "Not possible" };
+export const chipError = (result) => (result.ok ? null : result.status === "refused" ? "Not allowed" : CHIP_ERROR[result.code] || (/^Invalid arguments/.test(result.error || "") ? "Retried with other details" : "Didn't work"));
+
 export function summarize(result) {
-  if (!result.ok) return result.error;
+  if (!result.ok) return chipError(result);
   if (result.status === "needs_confirmation") return "waiting for your OK";
   if (result.data?.draft) {
     const d = result.data.draft;
@@ -389,7 +419,7 @@ export function summarize(result) {
   }
   const d = result.data;
   if (d && typeof d === "object") {
-    if ("verdict" in d && Array.isArray(d.results)) return d.verdict === "none" ? "no match" : d.verdict === "exact" ? (d.several ? `${d.results.filter((r) => r.via.some((v) => ["code", "alias", "exact_name"].includes(v))).length} exact matches` : `exact match: ${d.results[0].name}`) : `${d.results.length} close match${d.results.length === 1 ? "" : "es"}, not exact`;
+    if ("verdict" in d && Array.isArray(d.results)) return d.verdict === "none" ? "no match" : d.verdict === "exact" ? (d.packsOfOne ? `${d.packsOfOne.name} in ${d.packsOfOne.ids.length} packs — choose the pack` : d.several ? `${d.results.filter((r) => r.via.some((v) => ["code", "alias", "exact_name", "name_pack"].includes(v))).length} exact matches — choose one` : `exact match: ${d.results[0].name}${d.results[0].pack ? ` ${d.results[0].pack}` : ""}`) : `${d.results.length} close match${d.results.length === 1 ? "" : "es"}, not exact`;
     if ("total" in d && "shown" in d) return `${d.shown} of ${d.total}`;
     if ("total" in d && Array.isArray(d.groups)) return `total ${d.total}`;
     if ("total" in d) return `${d.total} found`;

@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/prisma.js";
 import { normalizeName } from "../certificates/matching/productMatcher.js";
 import { searchCatalogues } from "../catalogues/searchService.js";
-import { splitNamePack, packKey } from "../certificates/matching/packNormalizer.js";
+import { splitNamePack, packKey, samePack } from "../certificates/matching/packNormalizer.js";
 
 // Product search for the assistant (C1). The invoice matching layers, in order:
 //   1. exact product code (case-insensitive)          score 1.00
@@ -51,6 +51,17 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
   for (const q of terms) {
     const scope = companyId ? Prisma.sql`p."company_id" = ${companyId}` : Prisma.sql`true`;
     const key = keyOf(q);
+    // "OLIGOVET 1L": the name AND the pack of one product is an exact match of that pack only (28 Nov prod test —
+    // the same rule as the Requests page); the product's other packs stay close
+    const split = splitNamePack(q);
+    if (split.pack && split.name) {
+      const named = await prisma.product.findMany({ where: { ...companyWhere(companyId), name: { startsWith: split.name, mode: "insensitive" } }, select: { id: true, name: true, packaging: true }, take: 50 });
+      for (const p of named) {
+        if (keyOf(splitNamePack(p.name).name) !== keyOf(split.name)) continue;
+        if (samePack(p.packaging || splitNamePack(p.name).pack, split.pack)) add(p.id, 1, "name_pack", q);
+        else add(p.id, 0.7, "other_pack", q);
+      }
+    }
     // exact code or exact full name always wins (case-, space- and Arabic-spelling-insensitive),
     // over the same products — same scope, no filters — the list tool shows
     const exact = await prisma.$queryRaw`
@@ -123,9 +134,11 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
     });
   // every match counted; the rows also as a table (its "shown of total" and «عرض المزيد» are the chat's)
   const more = Math.max(0, all.length - (from + ranked.length));
-  const packs = packsOfOne(results);
-  if (packs) notes.push(`${packs.name} is one product in ${packs.ids.length} packs (${packs.packs.join(", ")}). When the person named no pack, use ALL of these productIds; when they named one, use that pack's.`);
-  return { verdict: verdictOf(results), ...(severalExact(results) && !packs ? { several: true } : {}), ...(packs ? { packsOfOne: packs } : {}), results, total: all.length, more, nextPage: more ? Math.max(1, page) + 1 : null, notes };
+  // a name the product has in several packs, asked with no pack: ambiguous — the person picks the pack(s) on the
+  // buttons (28 Nov prod test: "OLIGOVET" became OLIGOVET 1 L "exact match" though 100mL exists too)
+  const packs = terms.some((t) => splitNamePack(t).pack) ? null : packsOfOne(results);
+  if (packs) notes.push(`${packs.name} exists in ${packs.ids.length} packs (${packs.packs.join(", ")}) and no pack was named: ask which pack — the person is shown one button per pack. Never pick one yourself and never take them all.`);
+  return { verdict: verdictOf(results), ...(severalExact(results) || packs ? { several: true } : {}), ...(packs ? { packsOfOne: packs } : {}), results, total: all.length, more, nextPage: more ? Math.max(1, page) + 1 : null, notes };
 }
 
 const packOf = (p) => p.packaging || splitNamePack(p.name).pack || null;
@@ -148,7 +161,7 @@ export function packsOfOne(results) {
   return { name: splitNamePack(strong[0].name).name, ids: group.map((r) => r.productId), packs };
 }
 
-const STRONG = ["code", "alias", "exact_name"];
+const STRONG = ["code", "alias", "exact_name", "name_pack"];
 
 /**
  * "exact": matched by its exact code, a saved alias or its exact full name (case-,

@@ -73,3 +73,21 @@ export const expressDropAnswer = (text) =>
   /[؀-ۿ]/.test(String(text || "")) || !wordsOf(text).length
     ? "بفرز الملفات دلوقتي. الكارت تحت بيوري كل ملف وهيطلع منه إيه — راجعه ودوس «طلّع الشهادات»."
     : "I'm sorting the files now. The card below shows each file and what it will make. Check it and press the button to make the certificates.";
+
+// 28 Nov prod test: "طلّعلي شهادات COA و COC و HC و FSC لـ ADDVET للمنتجات دي: ADDHEPA 1L و CURCUMARIN 1L و
+// OLIGOVET" with no file was answered "attach the files". A message with no files that asks for certificates
+// and names products is a request by product names: its names are looked up by code, and the model is told
+// to make the drafts with the no-invoice tool (asking with buttons for a name that is ambiguous).
+const ASKS_CERTIFICATES = /شهاد|certificat|\b(?:COA|COC|HC|FSC|COO)\b/i;
+
+/** → null, or { certificateTypes, productNames } for a text-only certificate request naming products */
+export function namesRequest(text, ctx) {
+  if (ctx.isEvent || (ctx.attachments || []).length) return null;
+  const s = String(text || "");
+  if (!ASKS_CERTIFICATES.test(s) || asksForTemplates(s) || wordsOf(s).length > 60) return null;
+  // the names after the colon ("…للمنتجات دي: A و B و C"), else the message's own names
+  const tail = s.includes(":") ? s.slice(s.lastIndexOf(":") + 1) : s;
+  const company = String(ctx.scope?.companyName || "").toUpperCase();
+  const productNames = namesIn(tail).filter((n) => n.toUpperCase() !== company && !/^(?:test|مستعجل|urgent)$/i.test(n) && /[A-Za-z]/.test(n));
+  return productNames.length ? { certificateTypes: codesIn(s), productNames: productNames.slice(0, 20) } : null;
+}

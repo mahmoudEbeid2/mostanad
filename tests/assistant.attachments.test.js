@@ -87,7 +87,7 @@ async function main() {
     assert("an id that isn't in the conversation → says which files it has", t.status === "error" && /HC\.pdf/.test(t.error), t.error);
     const conv4 = await assistant.createConversation(admin, { companyId: coA.id });
     t = await registry.runTool("inspect_attachment", { attachmentId: crypto.randomUUID() }, { ...ctx, conversationId: conv4.id, scope: { companyId: coA.id } });
-    assert("no files at all → says none reached the system (WhatsApp / email) and to attach it here", t.status === "error" && /no attached files/.test(t.error) && /WhatsApp/.test(t.error), t.error);
+    assert("no files at all → says none is attached (the model asks for the paperclip, or uses the names)", t.status === "error" && /no attached files/.test(t.error) && /paperclip/.test(t.error), t.error);
     t = await registry.runTool("inspect_attachment", { attachmentId: f3.id }, { ...ctx, conversationId: conv3.id, scope: { companyId: coB.id } });
     assert("a file of company A in a company-B call → not found", t.status === "error", t);
 

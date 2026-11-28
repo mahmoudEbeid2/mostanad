@@ -172,7 +172,7 @@ export async function runTool(name, rawArgs, ctx) {
     return finish({ ok: true, status: "ok", data: shapeResult(data), full: data, companyId });
   } catch (err) {
     // a service's 404 for another tenant's id reads the same as one that doesn't exist
-    return finish({ ok: false, status: "error", error: messageOf(err), companyId });
+    return finish({ ok: false, status: "error", error: messageOf(err), code: err.code || null, companyId });
   }
 }
 

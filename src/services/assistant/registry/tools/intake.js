@@ -37,7 +37,9 @@ defineTool({
   run: async (a, ctx) => {
     if (!ctx.conversationId) throw new ToolError("No conversation", "no_conversation");
     const atts = await prisma.assistantAttachment.findMany({ where: { conversationId: ctx.conversationId, ...(a.attachmentIds ? { id: { in: a.attachmentIds } } : {}) }, orderBy: { createdAt: "asc" } });
-    if (!atts.length) throw new ToolError("This conversation has no attached files. Tell the user to attach them with the paperclip (files sent on WhatsApp or by email are not here).", "no_files");
+    // 28 Nov prod test: a request by product names needs no files — never "attach the files" for it
+    if (!atts.length && a.productNames?.length) throw new ToolError("No files: this is a request by product NAMES. Call search_products for each name, then generate_certificates_for_products (no invoice) with their productIds — never ask for files.", "names_without_files");
+    if (!atts.length) throw new ToolError("This conversation has no attached files. If the user named products, call search_products and generate_certificates_for_products instead; otherwise ask them to attach the files with the paperclip.", "no_files");
     if (a.attachmentIds && atts.length !== new Set(a.attachmentIds).size) throw new ToolError("Some of those files aren't in this conversation", "not_found");
     const actor = ctx.actor.kind === "company" ? { kind: "company", id: ctx.actor.id, companyId: ctx.actor.companyId } : { kind: "user", id: ctx.actor.id };
     // the chat's «شركة جديدة: X» chip writes the person's choice into their message: read it by code too
