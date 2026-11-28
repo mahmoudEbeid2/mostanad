@@ -8,6 +8,8 @@ import { parseBasis } from "../catalogues/compositionCompare.js";
 import { countryCode } from "../assistant/countries.js";
 import { packKey, samePack } from "../certificates/matching/packNormalizer.js";
 import { isPhysicalForm, formColumnOf, cleanSpec } from "./productForm.js";
+import { readPdfLayout } from "../catalogues/pdfLayout.js";
+import { RESULT_ONLY } from "./coaColumns.js";
 
 // values filled automatically (never a person's): a wrong one may be replaced by what the files say
 const AUTOMATIC = new Set(["harvest", "intake"]);
@@ -95,11 +97,20 @@ export async function harvestFile({ companyId, fileId, fileName = null, kind, ce
   } catch {
     return 0; // not a PDF with a text layer (an image, a spreadsheet): nothing to read by code
   }
+  // a COA's table is read by its columns (28 Nov prod test): the page layout, when the PDF has one
+  let layout = null;
+  if (certCode === "COA") {
+    try {
+      layout = (await readPdfLayout(buffer)).pages;
+    } catch (err) {
+      console.warn(`[harvest] ${fileName || fileId}: no layout (${err.message}) — the table is read from the text`);
+    }
+  }
   const names = knownProducts || (await prisma.product.findMany({ where: { companyId }, select: { name: true }, take: 2000 })).map((p) => p.name);
   const rows = [];
   for (const p of pages) {
     if (pageFrom && (p.n < pageFrom || p.n > (pageTo || pageFrom))) continue;
-    for (const f of harvestPage({ text: p.text, kind, certCode, product: productName, knownProducts: names })) {
+    for (const f of harvestPage({ text: p.text, kind, certCode, product: productName, knownProducts: names, layout: layout?.find((x) => x.n === p.n) || null })) {
       rows.push({
         companyId,
         entity: f.entity,
@@ -221,7 +232,12 @@ export async function mergeProduct(productId) {
     let current = Array.isArray(raw) ? (raw.length ? raw : null) : raw; // an empty list is empty
     // a harvested "physical form" that is a category (Antibiotic) is no form: the files' real one replaces it
     if (col === "physicalForm" && current && !isPhysicalForm(current) && AUTOMATIC.has(prov[col]?.source)) current = null;
-    const value = key === "packaging" ? normPack(best.value) : col === "targetSpecies" ? (Array.isArray(best.value) ? best.value.map(String) : [show(best.value)]) : show(best.value);
+    let value = key === "packaging" ? normPack(best.value) : col === "targetSpecies" ? (Array.isArray(best.value) ? best.value.map(String) : [show(best.value)]) : show(best.value);
+    // an appearance is a specification: never a result word or the next row (28 Nov prod test, every reader)
+    if (col === "appearance") {
+      value = cleanSpec(value);
+      if (!value || RESULT_ONLY.test(value)) continue;
+    }
     const currentRank = current ? rankOf(prov[col]) ?? PRIORITY.user : -1;
     if (!current || (currentRank < (PRIORITY[best.sourceType] || 0) && prov[col]?.source === "harvest")) {
       data[col] = value;

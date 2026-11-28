@@ -1,6 +1,8 @@
 import { compositionFrom } from "../intake/intakeRules.js";
 import { countryIn } from "../assistant/countries.js";
 import { displayPack } from "../certificates/matching/packNormalizer.js";
+import { coaColumns, unlabelledTest, RESULT_ONLY } from "./coaColumns.js";
+import { cleanSpec } from "./productForm.js";
 
 // Harvest (28 Nov): every useful value a page of a file prints, by code, each with its evidence
 // (page + the snippet it was read from). The person must never type what a file already says.
@@ -132,7 +134,7 @@ export const dateFormatOf = (s) => {
  * product: the product the page is about (from the drop), when known; knownProducts: names in the drop.
  * → [{ entity, key, value, productName?, pack?, snippet, perBatch, batchNo? }]
  */
-export function harvestPage({ text, kind = "other", certCode = null, product = null, knownProducts = [] }) {
+export function harvestPage({ text, kind = "other", certCode = null, product = null, knownProducts = [], layout = null }) {
   const t = String(text || "").replace(/\s+/g, " ");
   const out = [];
   const snip = (i, len = 140) => t.slice(Math.max(0, i - 10), i + len).trim();
@@ -181,8 +183,24 @@ export function harvestPage({ text, kind = "other", certCode = null, product = n
   if (phone) out.push({ entity: "company", key: "phone", value: phone[1].replace(/\s+/g, " "), snippet: phone[0], perBatch: false });
   const producer = t.match(/\bProducer\s+([A-Z][A-Za-z ]{3,60}?(?:Company|CO\.?|LTD\.?))\b/);
   if (producer) out.push({ entity: "company", key: "producerName", value: clean(producer[1]), snippet: producer[0], perBatch: false });
-  // a COA's analysis table: each test's specification (descriptive) and, per batch, its result
-  const table = t.match(/\b(?:Analysis\s+)?Speci(?:fi|ﬁ)cations\s+Results\b(.+?)(?=\bProducer\b|\*\s*We\s+certify|$)/i);
+  // a COA's analysis table: each test's specification (descriptive) and, per batch, its result. Read by its
+  // columns when the page's layout is there (28 Nov prod test: the flattened text ran OLIGOVET's result
+  // column into its Appearance specification); the text's order is the fallback (a scan's transcription)
+  const columns = certCode === "COA" && layout ? coaColumns(layout) : null;
+  if (columns?.length) {
+    for (const r of columns.filter((x) => x.kind === "test")) {
+      const test = (r.test || unlabelledTest(r.spec) || "").replace(/ﬁ/g, "fi").trim();
+      if (!test) continue;
+      const spec = cleanSpec(clean(r.spec));
+      const snippet = [r.test, r.spec, r.result].filter(Boolean).join(" | ").slice(0, 160);
+      if (spec && !RESULT_ONLY.test(spec)) {
+        out.push({ entity: "product", key: `spec:${test}`, value: spec, snippet, perBatch: false });
+        if (/^Appearance$/i.test(test)) out.push({ entity: "product", key: "appearance", value: spec, snippet, perBatch: false });
+      }
+      if (r.result) out.push({ entity: "batch", key: `result:${test}`, value: clean(r.result), snippet, perBatch: true });
+    }
+  }
+  const table = columns?.length ? null : t.match(/\b(?:Analysis\s+)?Speci(?:fi|ﬁ)cations\s+Results\b(.+?)(?=\bProducer\b|\*\s*We\s+certify|$)/i);
   if (table && certCode === "COA") {
     const rows = [];
     const body = table[1];
@@ -191,10 +209,10 @@ export function harvestPage({ text, kind = "other", certCode = null, product = n
     for (const r of rows) {
       if (/^Constituents?/i.test(r.test)) continue;
       const res = r.text.match(RESULT_WORD);
-      const spec = clean(res ? r.text.slice(0, res.index) : r.text);
+      const spec = cleanSpec(clean(res ? r.text.slice(0, res.index) : r.text));
       const test = r.test.replace(/ﬁ/g, "fi");
-      if (spec) out.push({ entity: "product", key: `spec:${test}`, value: spec, snippet: `${r.test} ${r.text}`.slice(0, 160), perBatch: false });
-      if (/^Appearance$/i.test(test) && spec) out.push({ entity: "product", key: "appearance", value: spec, snippet: `${r.test} ${spec}`, perBatch: false });
+      if (spec && !RESULT_ONLY.test(spec)) out.push({ entity: "product", key: `spec:${test}`, value: spec, snippet: `${r.test} ${r.text}`.slice(0, 160), perBatch: false });
+      if (/^Appearance$/i.test(test) && spec && !RESULT_ONLY.test(spec)) out.push({ entity: "product", key: "appearance", value: spec, snippet: `${r.test} ${spec}`, perBatch: false });
       if (res) out.push({ entity: "batch", key: `result:${test}`, value: clean(res[1]), snippet: `${r.test} ${r.text}`.slice(0, 160), perBatch: true });
     }
   }
