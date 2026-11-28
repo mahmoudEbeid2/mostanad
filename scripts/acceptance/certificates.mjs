@@ -281,7 +281,9 @@ async function main() {
   // 28 Nov (owner, second decision), the COA rule: a test whose result is unknown keeps its row and its cell
   // stays EMPTY (no "N/A", no inference, no row removal, nothing re-flowed); never blocking; the card lists it
   const printedText = async (htmlFileId) => (htmlFileId ? await fileStore.readText(htmlFileId) : "");
-  const visible = (html) => flat(String(html).replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " "));
+  // a per-glyph place's kern spacer (an empty inline-block between two letters) is no word break:
+  // «FSCA<span data-kern …></span>VIV26-067» reads FSCAVIV26-067 (28 Nov, #21)
+  const visible = (html) => flat(String(html).replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<span data-kern[^>]*><\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " "));
   const PRINTS_NA = /(^|[^A-Za-z])N\s*\/\s*A([^A-Za-z]|$)/i;
   const WATERMARK = /SAMPLE\s*[–-]\s*NOT VALID/i;
   const EMPTY_LINE = /^نتايج ناقصة: .+ — ابعتها في سطر وتتملى$/;
