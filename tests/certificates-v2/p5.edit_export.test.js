@@ -219,9 +219,12 @@ try {
   const zip = await JSZip.loadAsync(r.buffer);
   const names = Object.keys(zip.files).filter((n) => n.endsWith(".pdf"));
   // delivery (client workflow §5): a folder per certificate type, and a manifest of what covers what
-  assert("ZIP: one PDF per certificate in its type's folder, unique names, with the manifest", r.headers.get("content-type") === "application/zip" && names.length === 2 && new Set(names).size === 2 && names.every((n) => /^COA\/COA-ADD-E120-AVVS1124011(-2)?\.pdf$/.test(n)) && !!zip.file("manifest.csv") && !!zip.file("manifest.json"), Object.keys(zip.files));
-  const firstPdf = await zip.file(names.find((n) => !n.includes("-2.pdf"))).async("nodebuffer");
+  // (28 Nov prod test: the approved certificate only — its open duplicate is the same document, not delivered)
+  assert("ZIP: the approved certificate in its type's folder, with the manifest", r.headers.get("content-type") === "application/zip" && names.length === 1 && /^COA\/COA-ADD-E120-AVVS1124011\.pdf$/.test(names[0]) && !!zip.file("manifest.csv") && !!zip.file("manifest.json"), Object.keys(zip.files));
+  const firstPdf = await zip.file(names[0]).async("nodebuffer");
   assert("ZIP: the final certificate's entry is its frozen PDF", firstPdf.equals(finalPdf.buffer));
+  const doc0 = JSON.parse(await zip.file("manifest.json").async("string")).documents[0];
+  assert("manifest: document number, approver, approval date and revision status", doc0.documentNumber === "COAAVVS1124011" && !!doc0.approvedBy && /^\d{4}-\d{2}-\d{2}$/.test(doc0.approvedAt) && doc0.revisionStatus === "approved" && /document number,"?approved by/.test(await zip.file("manifest.csv").async("string")), doc0);
 
   console.log("\n🧪 A stored glyph flag from before the fallback fonts (scripts/rerenderGlyphDrafts.js)");
   r = await api("POST", `/certificates/${add.certId}/duplicate`, A);

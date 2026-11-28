@@ -606,7 +606,8 @@ async function collect(batch, ex) {
   }
   if (!g.exportTaskId) {
     try {
-      g.exportTaskId = (await startExportZip(g.certificateBatchId, g.companyId)).taskId;
+      // the card's files are the drop's drafts, for review: stamped DRAFT (28 Nov prod test — a delivery is approved only)
+      g.exportTaskId = (await startExportZip(g.certificateBatchId, g.companyId, { includeDrafts: true })).taskId;
     } catch (err) {
       g.exportProblem = err.message;
     }

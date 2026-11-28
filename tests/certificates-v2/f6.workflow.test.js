@@ -12,6 +12,8 @@ process.env.GEMINI_DISABLED = "true";
 const { assert, counts } = makeAssert();
 const co = await createCompany("f6");
 const A = asCompany(co.id);
+// one test actor reviews and approves (28 Nov: a company keeps them apart by default — this one doesn't)
+await api("PUT", `/companies/${co.id}/certificate-settings`, A, { separateReviewer: false });
 const lineOf = (v, text) => v.lines.find((l) => l.text.includes(text));
 const at = (v, text, sample = text) => {
   const l = lineOf(v, text);

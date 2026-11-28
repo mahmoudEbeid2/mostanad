@@ -97,7 +97,9 @@ export const duplicate = catchAsync(async (req, res) => {
 });
 
 export const exportZip = catchAsync(async (req, res) => {
-  const data = await editService.startExportZip(req.params.id, scopeOf(req));
+  // 28 Nov prod test: approved revisions only, unless drafts are asked for (stamped DRAFT)
+  const { includeDrafts, language } = req.body || {};
+  const data = await editService.startExportZip(req.params.id, scopeOf(req), { includeDrafts: includeDrafts === true, language: typeof language === "string" ? language : null });
   res.status(202).json({ status: "accepted", data });
 });
 

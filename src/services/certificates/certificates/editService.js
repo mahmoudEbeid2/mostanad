@@ -1,4 +1,4 @@
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
 import crypto from "crypto";
 import JSZip from "jszip";
 import { prisma } from "../../../lib/prisma.js";
@@ -475,12 +475,46 @@ export async function duplicate(id, companyId, userId) {
 }
 
 // ── batch ZIP ────────────────────────────────────────────────────────────────
-/** POST /certificate-batches/:id/export → 202 { taskId } */
-export async function startExportZip(batchId, companyId) {
+/**
+ * POST /certificate-batches/:id/export { includeDrafts?, language? } → 202 { taskId }
+ * 28 Nov prod test: the files are the latest APPROVED revision of each certificate; drafts only when asked
+ * (includeDrafts), stamped DRAFT on every page and marked in the manifest. language: en | ar (the
+ * outstanding list's words; default the request's output language, else English).
+ */
+export async function startExportZip(batchId, companyId, { includeDrafts = false, language = null } = {}) {
   const batch = await loadBatch(batchId, companyId);
   if (["queued", "running"].includes(batch.status)) throw new CertError("BATCH_RUNNING", "Wait for the batch to finish", 409);
-  const task = await enqueueTask({ queueName: QUEUES.render, jobName: "exportZip", type: "certificate_export_zip", companyId: batch.companyId, data: { entity: "certificate_batch", entityId: batchId, batchId } });
-  return { batchId, taskId: task.id };
+  const task = await enqueueTask({ queueName: QUEUES.render, jobName: "exportZip", type: "certificate_export_zip", companyId: batch.companyId, data: { entity: "certificate_batch", entityId: batchId, batchId, includeDrafts: includeDrafts === true, language: ["en", "ar"].includes(language) ? language : null } });
+  return { batchId, taskId: task.id, includeDrafts: includeDrafts === true };
+}
+
+/** A draft's PDF for a delivery the person asked drafts in: DRAFT across every page (the stored file is untouched) */
+export async function stampDraft(buffer) {
+  const doc = await PDFDocument.load(buffer);
+  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  for (const page of doc.getPages()) {
+    const { width, height } = page.getSize();
+    const size = Math.min(width, height) / 5;
+    page.drawText("DRAFT", { x: width * 0.18, y: height * 0.35, size, font, color: rgb(0.85, 0.1, 0.1), opacity: 0.25, rotate: degrees(35) });
+    page.drawText("DRAFT - NOT APPROVED", { x: 24, y: height - 24, size: 10, font, color: rgb(0.85, 0.1, 0.1) });
+  }
+  return Buffer.from(await doc.save({ useObjectStreams: false }));
+}
+
+/** A certificate's printed number: its number places, else the number claimed for it → "COCAF26011001" | null */
+async function printedNumber(c, values) {
+  const design = await loadDesign(new Map(), c.templateVersionId);
+  const n = plainFields(design).filter((f) => f.source?.kind === "docnumber").map((f) => String(values?.[f.key]?.value ?? "").trim()).find(Boolean);
+  if (n) return n;
+  return (await prisma.documentNumber.findFirst({ where: { certificateId: c.id, voidedAt: null }, select: { number: true } }))?.number || null;
+}
+
+/** Who approved (a person's name, or the company's own login) */
+async function approverName(id) {
+  if (!id) return null;
+  const u = await prisma.user.findUnique({ where: { id }, select: { name: true } });
+  if (u) return u.name;
+  return (await prisma.company.findUnique({ where: { id }, select: { name: true } }))?.name || null;
 }
 
 /**
@@ -491,8 +525,22 @@ export async function startExportZip(batchId, companyId) {
  * again gives the same files (fixed dates, nothing time-stamped). Approved certificates are marked exported.
  */
 const TYPE_ORDER = ["COA", "COC", "HC", "FSC", "COO"];
+const STATUS_WORDS = {
+  en: { awaiting_inputs: "waiting for data", draft: "draft - to be reviewed and approved", in_review: "in review", awaiting_authorization: "waiting for approval", approved: "approved", exported: "delivered", failed: "failed" },
+  ar: { awaiting_inputs: "مستنية بيانات", draft: "مسودة — محتاجة مراجعة واعتماد", in_review: "في المراجعة", awaiting_authorization: "مستنية الاعتماد", approved: "معتمدة", exported: "اتسلّمت", failed: "فشلت" },
+};
+/** outstanding.txt in ONE language and human words (28 Nov prod test: Arabic and raw codes inside English pages) */
+export function outstandingText(outstanding, lang = "en") {
+  const L = lang === "ar" ? "ar" : "en";
+  return outstanding
+    .map((o) => {
+      const needs = (L === "en" ? o.needsEn : o.needs) || [];
+      return `${o.lineNo ?? "-"}. ${o.product} - ${o.code}: ${STATUS_WORDS[L][o.status] || o.status}${needs.length ? ` (${needs.join("; ")})` : ""}`;
+    })
+    .join("\n");
+}
 const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-export async function runExportZip({ batchId }, ctx = {}) {
+export async function runExportZip({ batchId, includeDrafts = false, language = null }, ctx = {}) {
   const batch = await prisma.certificateBatch.findUnique({ where: { id: batchId } });
   if (!batch) throw notFound("Certificate batch");
   // a certificate request (28 Nov: a second drop adds cells in a new run): the files cover the WHOLE request —
@@ -500,20 +548,23 @@ export async function runExportZip({ batchId }, ctx = {}) {
   const req = await prisma.invoice.findUnique({ where: { id: batch.invoiceId }, select: { origin: true, header: true } });
   const wholeRequest = req?.origin === "direct" && !!req.header?.request;
   let raw = await prisma.certificate.findMany({
-    where: { ...(wholeRequest ? { invoiceId: batch.invoiceId } : { batchId }), status: { in: ["draft", "final"] } },
+    where: { ...(wholeRequest ? { invoiceId: batch.invoiceId } : { batchId }), status: { in: includeDrafts ? ["draft", "final"] : ["final"] } },
     include: { certificateType: { select: { code: true } }, product: { select: { name: true } }, items: { include: { invoiceItem: { select: { id: true, lineNo: true, data: true, product: { select: { name: true } } } } } } },
     orderBy: [{ createdAt: "asc" }, { planKey: "asc" }],
   });
-  if (wholeRequest) {
-    const cell = (c) => `${c.certificateTypeId}|${c.items.map((i) => i.invoiceItem?.id).sort().join(",")}`;
-    const current = new Map();
-    for (const c of raw) {
-      const had = current.get(cell(c));
-      if (!had || (c.revisionNumber ?? 0) > (had.revisionNumber ?? 0) || ((c.revisionNumber ?? 0) === (had.revisionNumber ?? 0) && c.createdAt > had.createdAt)) current.set(cell(c), c);
-    }
-    raw = raw.filter((c) => current.get(cell(c)) === c);
-  }
-  if (!raw.length) throw new CertError("NOTHING_TO_EXPORT", "This batch has no rendered certificates", 409);
+  // one certificate per cell (type x the lines it covers): its latest APPROVED revision (28 Nov prod test: the
+  // ZIP carried draft revision 2 while revision 1 was the approved one); a draft only when drafts are asked
+  // for and nothing of that cell is approved
+  const cell = (c) => `${c.certificateTypeId}|${c.items.map((i) => i.invoiceItem?.id).sort().join(",")}`;
+  const rank = (c) => [c.status === "final" ? 1 : 0, c.revisionNumber ?? 0, +c.createdAt];
+  const better = (a, b) => {
+    const [x, y] = [rank(a), rank(b)];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  };
+  const current = new Map();
+  for (const c of raw) if (!current.has(cell(c)) || better(c, current.get(cell(c))) > 0) current.set(cell(c), c);
+  raw = raw.filter((c) => current.get(cell(c)) === c);
+  if (!raw.length) throw new CertError("NOTHING_TO_EXPORT", includeDrafts ? "This batch has no rendered certificates" : "Nothing is approved yet - approve the certificates, or export with drafts included", 409);
   const firstLine = (c) => Math.min(1e6, ...c.items.map((i) => i.invoiceItem?.lineNo ?? 1e6));
   const typeRank = (c) => TYPE_ORDER.indexOf(c.certificateType.code) + 1 || 99;
   const certs = [...raw].sort((a, b) => firstLine(a) - firstLine(b) || typeRank(a) - typeRank(b));
@@ -528,7 +579,8 @@ export async function runExportZip({ batchId }, ctx = {}) {
   const manifest = [];
   for (const [i, c] of certs.entries()) {
     const fileId = c.status === "final" && c.finalPdfFileId ? c.finalPdfFileId : await ensureVersionPdf(c);
-    const { buffer } = await fileStore.readFile(fileId);
+    const stored = (await fileStore.readFile(fileId)).buffer;
+    const buffer = c.status === "final" ? stored : await stampDraft(stored);
     const one = await PDFDocument.load(buffer);
     for (const page of await combined.copyPages(one, one.getPageIndices())) combined.addPage(page);
     const folder = c.certificateType.code || "OTHER";
@@ -538,20 +590,39 @@ export async function runExportZip({ batchId }, ctx = {}) {
     zip.file(name, buffer, { date: fixed, createFolders: false }); // no folder entries: they would carry the time of the export
     const lines = c.items.map((x) => x.invoiceItem).filter(Boolean).sort((a, b) => a.lineNo - b.lineNo);
     const covers = (lines.length ? lines : [{ lineNo: null, data: {}, product: c.product }]).map((l) => ({ line: l.lineNo, product: l.product?.name || l.data?.name || c.product?.name || null, packing: l.data?.packing || null, lot: l.data?.batchNo || null }));
-    manifest.push({ file: name, type: folder, status: c.status === "final" ? "approved" : "draft", revision: c.revisionNumber, certificateId: c.id, covers });
+    const values = c.currentVersion ? (await currentVersionRow(c))?.values : null;
+    const later = await prisma.certificate.findFirst({ where: { revisionOfId: c.id, status: "draft" }, select: { revisionNumber: true } });
+    manifest.push({
+      file: name,
+      type: folder,
+      status: c.status === "final" ? "approved" : "DRAFT",
+      revision: c.revisionNumber,
+      revisionStatus: c.status === "final" ? (later ? `approved; revision ${later.revisionNumber} in progress` : "approved") : "draft - not approved",
+      documentNumber: await printedNumber(c, values),
+      approvedBy: c.status === "final" ? await approverName(c.finalizedByUserId) : null,
+      approvedAt: c.status === "final" && c.finalizedAt ? c.finalizedAt.toISOString().slice(0, 10) : null,
+      certificateId: c.id,
+      covers,
+    });
     ctx.progress?.(Math.round((90 * (i + 1)) / certs.length), `${i + 1} of ${certs.length}`);
   }
-  // what is still outstanding: the request's matrix, when the batch is one (a no-invoice request)
+  // what is still outstanding: the request's matrix, when the batch is one (a no-invoice request) - an
+  // unapproved certificate is listed there (and in the ZIP only when drafts were asked for)
   let outstanding = [];
   const inv = await prisma.invoice.findUnique({ where: { id: batch.invoiceId }, select: { origin: true, header: true } });
+  const lang = language || inv?.header?.request?.outputLanguage || "en";
   if (inv?.origin === "direct" && inv.header?.request) {
     const { getRequest } = await import("../workflow/requestService.js");
     outstanding = (await getRequest(batch.invoiceId, batch.companyId)).outstanding;
+  } else {
+    // an invoice's batch: its certificates nobody approved yet
+    const open = await prisma.certificate.findMany({ where: { batchId, status: { in: ["draft", "failed"] }, revisionOfId: null }, include: { certificateType: { select: { code: true } }, product: { select: { name: true } } } });
+    outstanding = open.map((c) => ({ lineNo: null, product: c.product?.name || "-", code: c.certificateType.code, status: c.status === "failed" ? "failed" : "draft", needs: [], needsEn: [] }));
   }
-  const rows = [["file", "type", "status", "revision", "line", "product", "packing", "lot"], ...manifest.flatMap((m) => m.covers.map((x) => [m.file, m.type, m.status, m.revision, x.line, x.product, x.packing, x.lot]))];
+  const rows = [["file", "type", "status", "revision", "revision status", "document number", "approved by", "approved on", "line", "product", "packing", "lot"], ...manifest.flatMap((m) => m.covers.map((x) => [m.file, m.type, m.status, m.revision, m.revisionStatus, m.documentNumber, m.approvedBy, m.approvedAt, x.line, x.product, x.packing, x.lot]))];
   zip.file("manifest.csv", rows.map((r) => r.map(csvCell).join(",")).join("\n"), { date: fixed });
-  zip.file("manifest.json", JSON.stringify({ documents: manifest, outstanding }, null, 1), { date: fixed });
-  if (outstanding.length) zip.file("outstanding.txt", outstanding.map((o) => `${o.lineNo}. ${o.product} — ${o.code}: ${o.status}${o.needs.length ? ` (${o.needs.join("; ")})` : ""}`).join("\n"), { date: fixed });
+  zip.file("manifest.json", JSON.stringify({ includeDrafts: includeDrafts === true, documents: manifest, outstanding }, null, 1), { date: fixed });
+  if (outstanding.length) zip.file("outstanding.txt", outstandingText(outstanding, lang), { date: fixed });
   const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
   const row = await fileStore.putFile({ companyId: batch.companyId, kind: "batch_zip", buffer, mimeType: "application/zip" });
   const merged = await fileStore.putFile({ companyId: batch.companyId, kind: "batch_pdf", buffer: Buffer.from(await combined.save()), mimeType: "application/pdf" });

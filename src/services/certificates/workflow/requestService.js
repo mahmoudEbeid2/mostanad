@@ -227,8 +227,24 @@ const MISSING_AR = {
 // a value really missing (vs. one that is there but doesn't fit its place) — an empty COA result is one (28 Nov)
 const DATA_FLAGS = new Set(["missing", "sample_value", "unconfirmed", NO_RESULT]);
 
+// the same, in English (28 Nov prod test: the missing list and outstanding.txt follow the page's language)
+const MISSING_EN = {
+  no_type: "The company has no such certificate type",
+  no_template: "No working template for this type",
+  not_ready: "The template has varying places not marked yet",
+  unmatched: "Choose the product first",
+  not_generated: "Not made yet — press Make certificates",
+  failed: "Failed while being made",
+  lab_report: "Lab report missing",
+  composition: "The product's composition is missing",
+  value: "Missing",
+  layout: "Text longer than its place in the design",
+  new_pack: "This pack doesn't exist — add it as a new pack of the product",
+};
+
 // what a cell with nothing missing still needs before it can be delivered
 const STEP_NEED = { draft: "محتاجة تتبعت للمراجعة وتتعتمد", in_review: "في المراجعة", awaiting_authorization: "مستنية الاعتماد" };
+const STEP_NEED_EN = { draft: "To be sent to review and approved", in_review: "In review", awaiting_authorization: "Waiting for approval" };
 
 /** A certificate's open inputs: its blocking values, a lab result's grouped as the missing lab report */
 async function missingOf(cert) {
@@ -259,11 +275,24 @@ async function missingOf(cert) {
     else values.set(f?.label || k, [...(values.get(f?.label || k) || []), k]);
   }
   const counted = (labels) => [...labels.reduce((m, l) => m.set(l, (m.get(l) || 0) + 1), new Map())].map(([l, n]) => (n > 1 ? `${l} ×${n}` : l));
-  for (const [label, keys] of values) out.push({ code: "value", field: keys[0], fields: keys, label, ar: `${MISSING_AR.value}: ${label}${keys.length > 1 ? ` ×${keys.length}` : ""}` });
-  if (lab.length) out.unshift({ code: "lab_report", fields: lab, ar: `${MISSING_AR.lab_report} (${counted(lab).join("، ")})` });
-  if (composition.length) out.unshift({ code: "composition", fields: composition, ar: MISSING_AR.composition });
-  if (layout.length) out.push({ code: "layout", fields: layout, ar: `${MISSING_AR.layout}: ${counted(layout).join("، ")}` });
+  for (const [label, keys] of values) out.push({ code: "value", field: keys[0], fields: keys, label, ar: `${MISSING_AR.value}: ${label}${keys.length > 1 ? ` ×${keys.length}` : ""}`, en: `${MISSING_EN.value}: ${label}${keys.length > 1 ? ` ×${keys.length}` : ""}` });
+  if (lab.length) out.unshift({ code: "lab_report", fields: lab, ar: `${MISSING_AR.lab_report} (${counted(lab).join("، ")})`, en: `${MISSING_EN.lab_report} (${counted(lab).join(", ")})` });
+  if (composition.length) out.unshift({ code: "composition", fields: composition, ar: MISSING_AR.composition, en: MISSING_EN.composition });
+  if (layout.length) out.push({ code: "layout", fields: layout, ar: `${MISSING_AR.layout}: ${counted(layout).join("، ")}`, en: `${MISSING_EN.layout}: ${counted(layout).join(", ")}` });
   return out;
+}
+
+/**
+ * A cell's certificates (one type, one line) → { approved, working }: its latest APPROVED revision, and the
+ * draft that is newer than it (a revision in progress) — or, with nothing approved, its latest draft
+ * (28 Nov prod test: "Draft · revision 2" hid the approved revision 1).
+ */
+export function cellCertificates(list) {
+  const newest = (a, b) => (b.revisionNumber ?? 1) - (a.revisionNumber ?? 1) || +new Date(b.createdAt) - +new Date(a.createdAt);
+  const approved = list.filter((c) => c.status === "final").sort(newest)[0] || null;
+  const open = list.filter((c) => c.status !== "final").sort(newest)[0] || null;
+  const working = open && (!approved || (open.revisionNumber ?? 1) > (approved.revisionNumber ?? 1)) ? open : null;
+  return { approved, working };
 }
 
 const statusOf = (c) => (c.status === "final" ? (c.exportedAt ? "exported" : "approved") : c.reviewStatus === "in_review" ? "in_review" : c.reviewStatus === "awaiting_authorization" ? "awaiting_authorization" : "draft");
@@ -285,23 +314,26 @@ export async function getRequest(id, companyId) {
     const cells = {};
     for (const code of codes) {
       const t = typeOf.get(code);
-      const cert = t ? certs.find((c) => c.certificateTypeId === t.id && c.items.some((x) => x.invoiceItemId === line.id)) : null;
+      const { approved, working } = cellCertificates(t ? certs.filter((c) => c.certificateTypeId === t.id && c.items.some((x) => x.invoiceItemId === line.id)) : []);
+      const cert = approved || working;
+      // a revision in progress beside the approved one: «revision 2 in progress»
+      const inProgress = approved && working ? { certificateId: working.id, revision: working.revisionNumber, status: working.status === "failed" ? "failed" : statusOf(working) } : null;
       let cell;
-      if (cert && cert.status === "failed") cell = { status: "awaiting_inputs", certificateId: cert.id, missing: [{ code: "failed", ar: `${MISSING_AR.failed}: ${cert.error || ""}`.trim() }] };
+      if (cert && cert.status === "failed") cell = { status: "awaiting_inputs", certificateId: cert.id, missing: [{ code: "failed", ar: `${MISSING_AR.failed}: ${cert.error || ""}`.trim(), en: `${MISSING_EN.failed}: ${cert.error || ""}`.trim() }] };
       else if (cert) {
         const missing = cert.status === "final" ? [] : await missingOf(cert);
-        cell = { status: missing.length ? "awaiting_inputs" : statusOf(cert), certificateId: cert.id, revision: cert.revisionNumber, shared: cert.items.length > 1, covers: cert.items.length, missing, comments: (cert.reviewComments || []).filter((c) => !c.resolvedAt), ...(cert.isExperimentSample ? { experiment: true } : {}) };
+        cell = { status: missing.length ? "awaiting_inputs" : statusOf(cert), certificateId: cert.id, revision: cert.revisionNumber, ...(inProgress ? { inProgress } : {}), shared: cert.items.length > 1, covers: cert.items.length, missing, comments: (cert.reviewComments || []).filter((c) => !c.resolvedAt), ...(cert.isExperimentSample ? { experiment: true } : {}) };
       } else {
         const entry = t && plan.entries.find((e) => e.certificateTypeId === t.id && e.invoiceItemIds.includes(line.id));
         const why = !line.productId ? (line.data?.extra?.match === "new_pack" ? "new_pack" : "unmatched") : !t ? "no_type" : !entry ? "no_template" : !ready[entry.templateVersionId]?.ready ? "not_ready" : "not_generated";
         // no active template: said plainly, per type (27 Nov QA: the FSC template is off until it passes its check)
         // a type with no template, or one whose template isn't ready yet: the same words as the drop's card,
         // in both languages (acceptance #10 — "not_ready" said only an Arabic generic line)
-        const text = why === "no_template" || why === "not_ready" ? { ar: `قالب الـ ${code} لسه مش جاهز — متعملتش ${code}`, en: `${code} template isn't ready yet — no ${code} was made` } : { ar: MISSING_AR[why] };
+        const text = why === "no_template" || why === "not_ready" ? { ar: `قالب الـ ${code} لسه مش جاهز — متعملتش ${code}`, en: `${code} template isn't ready yet — no ${code} was made` } : { ar: MISSING_AR[why], en: MISSING_EN[why] };
         cell = { status: "awaiting_inputs", missing: [{ code: why, ...text, ...(why === "not_ready" ? { link: ready[entry.templateVersionId].link } : {}) }] };
       }
       cells[code] = cell;
-      if (!["approved", "exported"].includes(cell.status)) outstanding.push({ lineNo: line.lineNo, product: line.product?.name || line.data?.name, code, status: cell.status, needs: cell.missing?.length ? cell.missing.map((m) => m.ar) : [STEP_NEED[cell.status]].filter(Boolean) });
+      if (!["approved", "exported"].includes(cell.status)) outstanding.push({ lineNo: line.lineNo, product: line.product?.name || line.data?.name, code, status: cell.status, needs: cell.missing?.length ? cell.missing.map((m) => m.ar) : [STEP_NEED[cell.status]].filter(Boolean), needsEn: cell.missing?.length ? cell.missing.map((m) => m.en || m.ar) : [STEP_NEED_EN[cell.status]].filter(Boolean) });
     }
     rows.push({
       lineId: line.id,
@@ -346,20 +378,27 @@ export async function listRequests(scopeCompanyId, { companyId = null, page = 1,
         createdAt: true,
         updatedAt: true,
         company: { select: { id: true, name: true } },
-        items: { orderBy: { lineNo: "asc" }, select: { data: true, product: { select: { name: true, packaging: true } } } },
-        certificates: { where: { status: { notIn: ["pending", "superseded", "void"] } }, select: { status: true, certificateType: { select: { code: true } } } },
+        items: { orderBy: { lineNo: "asc" }, select: { id: true, data: true, product: { select: { name: true, packaging: true } } } },
+        certificates: { where: { status: { notIn: ["pending", "superseded", "void"] } }, select: { status: true, revisionNumber: true, createdAt: true, certificateType: { select: { code: true } }, items: { select: { invoiceItemId: true } } } },
       },
     }),
   ]);
   const items = rows.map((r) => {
     const codes = r.header?.request?.codes || DEFAULT_CODES;
+    // progress: one cell per line × type, whatever revisions it went through (28 Nov prod test: 2 products
+    // showed COC 1/3 — an approved revision 1 and its draft revision 2 counted twice)
     const types = Object.fromEntries(codes.map((c) => [c, { total: 0, final: 0, draft: 0, failed: 0 }]));
-    for (const c of r.certificates) {
-      const t = (types[c.certificateType.code] ||= { total: 0, final: 0, draft: 0, failed: 0 });
-      t.total++;
-      if (c.status === "final") t.final++;
-      else if (c.status === "failed") t.failed++;
-      else t.draft++;
+    for (const code of new Set([...codes, ...r.certificates.map((c) => c.certificateType.code)])) {
+      const t = (types[code] ||= { total: 0, final: 0, draft: 0, failed: 0 });
+      for (const line of r.items) {
+        const { approved, working } = cellCertificates(r.certificates.filter((c) => c.certificateType.code === code && c.items.some((x) => x.invoiceItemId === line.id)));
+        const cert = approved || working;
+        if (!cert) continue;
+        t.total++;
+        if (cert.status === "final") t.final++;
+        else if (cert.status === "failed") t.failed++;
+        else t.draft++;
+      }
     }
     const made = Object.values(types).reduce((n, t) => n + t.total, 0);
     const done = Object.values(types).every((t) => t.total > 0 && t.final === t.total);
