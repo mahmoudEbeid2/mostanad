@@ -246,6 +246,9 @@ function groupList(group, ctx) {
 export function resolveGroup(group, cells, ctx = {}) {
   const list = groupList(group, ctx).slice(0, MAX_RESOLVED_ROWS);
   const flags = new Set();
+  // 28 Nov prod test: a certificate's product list (its invoice / request lines, a product's own list) is
+  // never left empty silently — even on a design that marked the table optional
+  if (!list.length && ["invoice_lines", "product_list"].includes(group.source?.kind)) flags.add("missing");
   const rows = [];
   const resolvedRows = [];
   for (const item of list) {
@@ -256,6 +259,8 @@ export function resolveGroup(group, cells, ctx = {}) {
       const resolved = s.kind === "row" ? asText(readPath(item, s.path)) || (s.orPath ? asText(readPath(item, s.orPath)) : "") : s.kind === "static" ? s.text ?? "" : "";
       const { value, flags: f } = applyFormat(resolved, c.format);
       f.forEach((x) => flags.add(x));
+      // a required cell left empty in a row (a product with no name) is missing, like a required field
+      if (c.required && s.kind === "row" && !String(value ?? "").trim()) flags.add("missing");
       row[c.key] = value;
       raw[c.key] = resolved;
     }
