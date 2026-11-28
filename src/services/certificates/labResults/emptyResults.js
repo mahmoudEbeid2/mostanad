@@ -1,11 +1,16 @@
 // 28 Nov (owner, second decision), COA: a test whose result is unknown keeps its row and its cell stays
 // EMPTY — no "N/A", no inference, no row taken off, nothing re-flowed: the design prints exactly as its
 // source (signature, table height, footer). An unknown batch size keeps its header line with an empty
-// value. Neither ever blocks generation or finalize; the place is flagged `no_result` (informational) so
-// the editor shows it, and the card / drafts' message list it in one line. A one-line answer fills it.
+// value. The place is flagged `no_result`, the card / drafts' message list it, and a one-line answer fills it.
+// 28 Nov (prod test, ADDVET): a COA with every result empty could be approved. An empty result / batch size
+// is a MISSING item: counted in the flags, listed as still missing everywhere, and it blocks review and
+// finalize. CERT_EMPTY_RESULTS_NONBLOCKING=true (off; the owner hasn't decided an override) brings back
+// the informational rule.
 // "N/A" stays only for a test the product type doesn't have (Sterility / Pyrogen on an oral product). Pure.
 
 export const NO_RESULT = "no_result";
+/** Whether an empty COA result blocks (the default; the override flag is off) */
+export const emptyResultsBlock = () => process.env.CERT_EMPTY_RESULTS_NONBLOCKING !== "true";
 const BATCH_SIZE = /\b(batch|lot)\s*size\b|حجم/i;
 
 export const isBatchSizeField = (f) => BATCH_SIZE.test(String(f?.label || ""));
@@ -26,12 +31,12 @@ export function emptyResultsLineAr(names) {
 /** A stored version's empty result places → [key] */
 export const emptyResultKeys = (values) => Object.entries(values || {}).filter(([, v]) => (v?.flags || []).includes(NO_RESULT)).map(([k]) => k);
 
-// what an empty place would otherwise say — none of it blocks a result the person hasn't given yet
+// what an empty place would otherwise say — `no_result` replaces it (one flag per empty result)
 const NOT_BLOCKING = new Set(["missing", "empty_optional", "sample_value", "unconfirmed"]);
 
 /**
  * The stored values of a COA (in place): each result place / batch size with no value is `no_result`
- * (never blocking, the cell printed empty); one with a value loses the flag.
+ * (the cell printed empty; blocking unless the override is on); one with a value loses the flag.
  */
 export function markEmptyResults(fields, values, typeCode) {
   if (!leavesResultsEmpty(typeCode)) return [];

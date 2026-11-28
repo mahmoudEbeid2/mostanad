@@ -15,7 +15,7 @@ import { isProtected } from "../inference/policy.js";
 import { experimentFor, watermarkHtml, audit as experimentAudit } from "../experiment/experimentMode.js";
 import { experimentFill } from "../experiment/experimentFill.js";
 import { notApplicable } from "../labResults/applicability.js";
-import { leavesResultsEmpty, markEmptyResults } from "../labResults/emptyResults.js";
+import { leavesResultsEmpty, markEmptyResults, NO_RESULT, emptyResultsBlock } from "../labResults/emptyResults.js";
 import { basisShortForm } from "./basisShortForm.js";
 
 // Generation (CERTIFICATES_V2_PLAN.md §10): invoice (ready) → frozen plan →
@@ -31,12 +31,13 @@ const THUMB_SCALE = 0.25;
 const COMPANY_SELECT = { id: true, name: true, address: true, phone: true, email: true, profile: true };
 
 /** Flags that block finalisation (§10.4): a required value missing, overflow, a character no available font has,
- *  an estimate nobody confirmed yet (`unconfirmed`: printed on the draft, never on a final certificate).
+ *  an estimate nobody confirmed yet (`unconfirmed`: printed on the draft, never on a final certificate),
+ *  a COA result / batch size nobody gave (`no_result`, 28 Nov prod test — unless the override flag is on).
  *  Informational: `estimated` (28 Nov: a descriptive value the AI estimated — printed, marked «مستنتج», never blocking), `glyph_fallback:…` (drawn in the matched fallback font), `glyph_unknown` (the font couldn't be parsed,
  *  review #7) and `empty_optional` (an optional value the pipeline couldn't fill). */
 /** A draft's certificate number: given on finalize (informational, never blocking) */
 export const NUMBER_ON_FINALIZE = "number_on_finalize";
-export const isBlocking = (flag) => flag === "missing" || flag === "sample_value" || String(flag).startsWith("rows_overflow") || String(flag).startsWith("table_full") || flag === "overflow" || flag === "missing_span" || flag === "unconfirmed" || String(flag).startsWith("glyph:");
+export const isBlocking = (flag) => flag === "missing" || flag === "sample_value" || String(flag).startsWith("rows_overflow") || String(flag).startsWith("table_full") || flag === "overflow" || flag === "missing_span" || flag === "unconfirmed" || String(flag).startsWith("glyph:") || (flag === NO_RESULT && emptyResultsBlock());
 /** Never blank silently (owner, 2026-11-05): an optional field left empty says so, unless the owner marked it not applicable. */
 export const emptyFlags = (field, value) => (value || field.required || field.notApplicable || field.source?.kind === "docnumber" ? [] : ["empty_optional"]);
 export const countBlocking = (values) => Object.values(values || {}).filter((v) => (v.flags || []).some(isBlocking)).length;

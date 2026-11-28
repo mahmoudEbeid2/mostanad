@@ -69,7 +69,7 @@ async function renderValues(cert, values) {
     const kept = v.origin === "manual" ? [] : (v.flags || []).filter((x) => x === "format");
     merged[g.key] = { ...v, flags: [...new Set([...kept, ...(out.flags[g.key] || [])])], rowsFit: out.geometry?.[g.key]?.rowsFit ?? null };
   }
-  markEmptyResults(plainFields(design), merged, typeCodeOf(design)); // 28 Nov: a COA's empty result — shown, never blocking
+  markEmptyResults(plainFields(design), merged, typeCodeOf(design)); // a COA's empty result: shown, and missing (28 Nov prod test)
   return { values: merged, html: out.html, thumbnail: out.thumbnail };
 }
 
@@ -361,12 +361,25 @@ async function numberOnFinalize(cert, userId) {
   return prisma.certificate.findUnique({ where: { id: cert.id } });
 }
 
+/**
+ * The certificate's blocking places counted from its CURRENT values with today's rule, saved when the
+ * stored count differs (a draft made while an empty COA result didn't block still says 0 — 28 Nov prod test).
+ */
+export async function liveFlagCount(cert) {
+  if (!cert.currentVersion) return cert.flagCount;
+  const v = await currentVersionRow(cert);
+  const n = countBlocking(v?.values);
+  if (n !== cert.flagCount) await prisma.certificate.update({ where: { id: cert.id }, data: { flagCount: n } });
+  return n;
+}
+
 /** POST /certificates/:id/finalize — refuses while blocking flags remain; freezes the PDF. */
 export async function finalize(id, companyId, userId, { expectedVersion } = {}) {
   const cert = await loadCertificate(id, companyId);
   assertNotSample(cert); // PART 3: an experiment sample is never approved — the mode turned off later doesn't change it
   assertEditable(cert);
   assertVersion(cert, expectedVersion);
+  cert.flagCount = await liveFlagCount(cert);
   if (cert.flagCount > 0) {
     const v = await currentVersionRow(cert);
     const flags = Object.fromEntries(Object.entries(v.values || {}).map(([k, x]) => [k, (x.flags || []).filter(isBlocking)]).filter(([, f]) => f.length));

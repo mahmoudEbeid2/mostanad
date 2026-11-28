@@ -6,6 +6,7 @@ import { usableTemplates } from "../generation/planService.js";
 import { selectTemplates } from "../generation/templateSelector.js";
 import { readinessMap } from "../templates/readinessService.js";
 import { isLabResult } from "../inference/policy.js";
+import { NO_RESULT } from "../labResults/emptyResults.js";
 import { displayPack, packKey, samePack, splitNamePack } from "../matching/packNormalizer.js";
 
 // The client's request → matrix (Dossira_Certificate_Workflow_EN §1, §3, §5): a request starts
@@ -223,8 +224,8 @@ const MISSING_AR = {
   new_pack: "العبوة دي مش موجودة — أضفها كعبوة جديدة لنفس المنتج",
 };
 
-// a value really missing (vs. one that is there but doesn't fit its place)
-const DATA_FLAGS = new Set(["missing", "sample_value", "unconfirmed"]);
+// a value really missing (vs. one that is there but doesn't fit its place) — an empty COA result is one (28 Nov)
+const DATA_FLAGS = new Set(["missing", "sample_value", "unconfirmed", NO_RESULT]);
 
 // what a cell with nothing missing still needs before it can be delivered
 const STEP_NEED = { draft: "محتاجة تتبعت للمراجعة وتتعتمد", in_review: "في المراجعة", awaiting_authorization: "مستنية الاعتماد" };

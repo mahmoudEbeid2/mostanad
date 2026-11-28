@@ -14,7 +14,7 @@ import { listFields } from "../templates/fieldService.js";
 import { applyFormat, resolveField } from "./valueResolver.js";
 import { isCountryLine } from "../templates/partyBlocks.js";
 import { inSpec } from "../labResults/specCheck.js";
-import { NO_RESULT, rowName, emptyResultsLineAr } from "../labResults/emptyResults.js";
+import { NO_RESULT, rowName, emptyResultsLineAr, emptyResultsBlock } from "../labResults/emptyResults.js";
 
 const ROLE_AR = { batchNo: "رقم التشغيلة", productionDate: "تاريخ الإنتاج", expiryDate: "تاريخ الانتهاء", batchSize: "حجم التشغيلة" };
 const BLOCKING = new Set(["missing", "sample_value"]);
@@ -39,8 +39,8 @@ export function fieldRole(f) {
 
 /**
  * The drafts' blocking places → [{ certificateId, product, code, items: [{ key, label, role, test? }], empty }]
- * empty (28 Nov, owner): a COA's results / batch size nobody gave — an empty cell, never blocking, answered
- * the same way (the one-line answer fills it).
+ * A COA's results / batch size nobody gave are items like any other (28 Nov prod test); `empty` lists them
+ * only while the override flag (CERT_EMPTY_RESULTS_NONBLOCKING) is on.
  */
 export async function missingFor(certificateIds) {
   const certs = await prisma.certificate.findMany({ where: { id: { in: certificateIds } }, include: { certificateType: { select: { code: true } }, product: { select: { id: true, name: true } } } });
@@ -53,11 +53,12 @@ export async function missingFor(certificateIds) {
     for (const f of fields) {
       const val = v?.values?.[f.key];
       if (!val) continue;
-      if ((val.flags || []).includes(NO_RESULT)) {
+      // an empty COA result is a missing item (28 Nov prod test); `empty` only while the override is on
+      if ((val.flags || []).includes(NO_RESULT) && !emptyResultsBlock()) {
         empty.push({ key: f.key, label: f.label, name: rowName(f), ...fieldRole(f) });
         continue;
       }
-      if (!(val.flags || []).some((x) => BLOCKING.has(x))) continue;
+      if (!(val.flags || []).some((x) => BLOCKING.has(x) || x === NO_RESULT)) continue;
       items.push({ key: f.key, label: f.label, ...fieldRole(f) });
     }
     if (items.length || empty.length) out.push({ certificateId: c.id, productId: c.product?.id || null, product: c.product?.name || "—", code: c.certificateType.code, items, empty });

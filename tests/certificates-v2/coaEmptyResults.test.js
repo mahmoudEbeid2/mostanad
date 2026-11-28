@@ -1,12 +1,13 @@
 // 28 Nov (owner, second decision), the COA rule (pure, no stack needed):
 //   1 a COA test whose result is unknown — and an unknown batch size — keeps its row, its cell EMPTY and
-//     flagged no_result (never blocking); a value clears the flag; other types are never touched
+//     flagged no_result; a value clears the flag; other types are never touched. Since the 28 Nov prod test
+//     no_result BLOCKS (a missing item), unless CERT_EMPTY_RESULTS_NONBLOCKING=true (the override, off)
 //   2 "N/A" is never printed for an unknown value; only a test the product type doesn't have prints it
 //   3 the card's one line, and the drafts' message, list the empty results
 //   4 experiment mode: a batch size is pack × quantity, never the count with a volume unit
 import { makeAssert } from "./helpers.js";
 import { markEmptyResults, emptyResultKeys, emptyResultsLineAr, rowName, NO_RESULT } from "../../src/services/certificates/labResults/emptyResults.js";
-import { resolveWithNeed, isNA } from "../../src/services/certificates/generation/batchService.js";
+import { resolveWithNeed, isNA, isBlocking, countBlocking } from "../../src/services/certificates/generation/batchService.js";
 import { missingMessageAr } from "../../src/services/certificates/generation/batchAnswer.js";
 import { batchFacts, guardBatchSize, isBatchSize } from "../../src/services/certificates/experiment/experimentFill.js";
 
@@ -22,10 +23,16 @@ const F = [
 ];
 const vals = (o) => Object.fromEntries(F.map((f) => [f.key, { value: o[f.key] ?? "", flags: f.required ? ["missing"] : ["empty_optional"] }]));
 
-console.log("1 · empty cells, never blocking");
+console.log("1 · empty cells, missing (blocking) unless the override is on");
 const coa = vals({ result_assay: "99%", batch_number: "B1" });
 assert("COA: unknown results and batch size are marked; known ones and the batch number aren't", JSON.stringify(markEmptyResults(F, coa, "COA")) === JSON.stringify(["batch_size", "result_ph", "result_appearance"]));
-assert("an empty result is no_result, never missing (never blocking), still empty", coa.result_ph.value === "" && coa.result_ph.flags.includes(NO_RESULT) && !coa.result_ph.flags.includes("missing") && !coa.result_appearance.flags.includes("empty_optional"), coa.result_ph);
+assert("an empty result is no_result (one flag, not also missing), still empty", coa.result_ph.value === "" && coa.result_ph.flags.includes(NO_RESULT) && !coa.result_ph.flags.includes("missing") && !coa.result_appearance.flags.includes("empty_optional"), coa.result_ph);
+delete process.env.CERT_EMPTY_RESULTS_NONBLOCKING;
+assert("no_result blocks by default (28 Nov prod test)", isBlocking(NO_RESULT));
+assert("a COA with every result empty counts each empty place (never flagCount 0)", countBlocking(coa) === 5, countBlocking(coa)); // 3 empty places + the fixture's 2 "missing" (batch number, assay)
+process.env.CERT_EMPTY_RESULTS_NONBLOCKING = "true";
+assert("the override flag (off by default) makes it informational again", !isBlocking(NO_RESULT) && countBlocking(coa) === 2);
+delete process.env.CERT_EMPTY_RESULTS_NONBLOCKING;
 assert("the batch number (not a result place) is untouched", JSON.stringify(coa.batch_number.flags) === JSON.stringify(["missing"]));
 assert("its specification is untouched", JSON.stringify(coa.spec_ph.flags) === JSON.stringify(["empty_optional"]));
 assert("emptyResultKeys lists them", JSON.stringify(emptyResultKeys(coa)) === JSON.stringify(["batch_size", "result_ph", "result_appearance"]));
@@ -57,6 +64,7 @@ console.log("3 · the one line");
 assert("rowName drops «result»", rowName({ label: "pH result" }) === "pH" && rowName({ label: "Assay Result" }) === "Assay");
 assert("the card's line", emptyResultsLineAr(["pH", "Assay", "pH"]) === "نتايج ناقصة: pH، Assay — ابعتها في سطر وتتملى");
 assert("nothing empty → no line", emptyResultsLineAr([]) === null);
+// (the override's wording: `empty` is filled only while it is on — missingFor)
 const msg = missingMessageAr([{ certificateId: "c", product: "ADDHEPA", code: "COA", items: [], empty: [{ name: "pH" }, { name: "Assay" }] }]);
 assert("the drafts' message lists it per product, even with nothing blocking", msg === "• ADDHEPA (COA): نتايج ناقصة: pH، Assay — ابعتها في سطر وتتملى", msg);
 

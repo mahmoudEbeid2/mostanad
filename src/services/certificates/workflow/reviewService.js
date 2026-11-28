@@ -1,7 +1,7 @@
 import { prisma } from "../../../lib/prisma.js";
 import { CertError, notFound } from "../errors.js";
 import { isBlocking } from "../generation/batchService.js";
-import { finalize, duplicate } from "../certificates/editService.js";
+import { finalize, duplicate, liveFlagCount } from "../certificates/editService.js";
 import { assertNotSample } from "../experiment/experimentMode.js";
 
 // Review → authorization → approval (client workflow §5): a draft with nothing missing is sent to
@@ -73,7 +73,7 @@ export async function reviewAction(id, companyId, userId, { action, field = null
   const comments = [...(c.reviewComments || [])];
   const set = (data) => prisma.certificate.update({ where: { id }, data });
   if (action === "submit") {
-    if (c.flagCount > 0) {
+    if ((await liveFlagCount(c)) > 0) {
       const checks = await reviewChecks(id, companyId);
       throw new CertError("CERTIFICATE_FLAGGED", `Fill ${checks.missing.map((m) => m.label).join(", ")} before sending it to review`, 409, { missing: checks.missing });
     }
