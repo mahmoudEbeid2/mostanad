@@ -1,35 +1,23 @@
-import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/prisma.js";
-import { normalizeName } from "../certificates/matching/productMatcher.js";
 import { searchCatalogues } from "../catalogues/searchService.js";
+import { matchProductIds, keyOf } from "../products/productSearchService.js";
 import { splitNamePack, packKey, samePack } from "../certificates/matching/packNormalizer.js";
 
-// Product search for the assistant (C1). The invoice matching layers, in order:
-//   1. exact product code (case-insensitive)          score 1.00
-//   2. a saved alias (ProductAlias, normalised name)   score 0.95
-//   3. trigram name similarity (pg_trgm)               score ≤ 0.90
-//   4. catalogue full text (catalogue blocks linked
-//      to a product)                                   score ≤ 0.60
+// Product search for the assistant (C1). Since 30 Nov its name layers are the New request page's
+// (products/productSearchService.js — one implementation), then the catalogue text:
+//   1. exact product code / name, punctuation-insensitive   score 1.00
+//   2. a confirmed alias (Arabic included)                  score 0.95
+//   3. name prefix / contains                               score ≤ 0.90
+//   4. similar spelling (pg_trgm)                           score ≤ 0.85
+//   5. ingredients ("vit e selenium")                       score 0.50
+//   6. catalogue full text (catalogue blocks linked
+//      to a product)                                        score ≤ 0.60
 // Several spellings (Arabic, English, close spellings) are searched together and
 // merged per product, keeping the best score. Always scoped: one company, or —
 // for a system user with "All companies" only — every company, with the company
 // named on each result. The plain products list (ILIKE) is not touched.
 
 const TOP = 20; // Phase 7: "vita" found 5 of 12 — every match, a page at a time
-const MIN_TRGM = 0.2;
-// Arabic spelling variants folded before comparing (alef forms, taa marbuta, alef maqsura)
-const FOLD_FROM = "أإآٱةى";
-const FOLD_TO = "ااااهي";
-const TASHKEEL = "[ً-ْ]"; // short-vowel marks
-const fold = (s) => [...String(s || "").toLowerCase()].map((c) => (FOLD_FROM.includes(c) ? FOLD_TO[FOLD_FROM.indexOf(c)] : c)).join("").replace(new RegExp(TASHKEEL, "g"), "").replace(/\s+/g, " ").trim();
-const NAME_SQL = Prisma.sql`regexp_replace(translate(lower(p."name"), ${FOLD_FROM}, ${FOLD_TO}), ${TASHKEEL}, '', 'g')`;
-
-// case-, space- and Arabic-spelling-insensitive: "AD3E +CK" = "ad3e+ck", "DOXYCOLINE - L" = "doxycoline-l"
-const keyOf = (s) => fold(s).replace(/\s+/g, "");
-const KEY_SQL = (col) => Prisma.sql`regexp_replace(${col}, '[[:space:]]+', '', 'g')`;
-// a name like "DCP 18%" must not turn into a LIKE wildcard
-const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
-
 const companyWhere = (companyId) => (companyId ? { companyId } : {});
 
 /**
@@ -49,8 +37,6 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
   };
 
   for (const q of terms) {
-    const scope = companyId ? Prisma.sql`p."company_id" = ${companyId}` : Prisma.sql`true`;
-    const key = keyOf(q);
     // "OLIGOVET 1L": the name AND the pack of one product is an exact match of that pack only (28 Nov prod test —
     // the same rule as the Requests page); the product's other packs stay close
     const split = splitNamePack(q);
@@ -62,35 +48,15 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
         else add(p.id, 0.7, "other_pack", q);
       }
     }
-    // exact code or exact full name always wins (case-, space- and Arabic-spelling-insensitive),
-    // over the same products — same scope, no filters — the list tool shows
-    const exact = await prisma.$queryRaw`
-      SELECT p."id", (${KEY_SQL(Prisma.sql`lower(coalesce(p."product_code", ''))`)} = ${key}) AS "byCode"
-      FROM "products" p
-      WHERE ${scope} AND (${KEY_SQL(Prisma.sql`lower(coalesce(p."product_code", ''))`)} = ${key} OR ${KEY_SQL(NAME_SQL)} = ${key})`;
-    for (const r of exact) add(r.id, 1, r.byCode ? "code" : "exact_name", q);
-
-    const aliases = await prisma.productAlias.findMany({ where: { ...companyWhere(companyId), aliasNorm: normalizeName(q) }, select: { productId: true } });
-    for (const a of aliases) add(a.productId, 0.95, "alias", q);
-
-    const f = fold(q);
-    const like = `%${likeEscape(f)}%`;
-    const rows = await prisma.$queryRaw`
-      SELECT p."id", ${NAME_SQL} AS "nm", greatest(similarity(${NAME_SQL}, ${f}), word_similarity(${f}, ${NAME_SQL})) AS "sim",
-             (${NAME_SQL} LIKE ${like}) AS "contains"
-      FROM "products" p
-      WHERE ${scope}
-        AND (${NAME_SQL} % ${f} OR ${f} <% ${NAME_SQL} OR ${NAME_SQL} LIKE ${like})
-      ORDER BY 3 DESC
-      LIMIT 20`;
-    for (const r of rows) {
-      const sim = Number(r.sim) || 0;
-      const nm = String(r.nm || "").replace(/\s+/g, " ").trim();
-      if (hits.get(r.id)?.via.has("exact_name") || hits.get(r.id)?.via.has("code")) continue;
-      // the query as whole words of the name ("Vitaminol" in "Vitaminol 500") is strong; a similar spelling is not
-      const words = ` ${nm} `.includes(` ${f} `);
-      const score = words ? Math.max(0.9, 0.9 * sim) : r.contains ? Math.max(0.6, 0.85 * sim) : 0.85 * sim;
-      if (score >= MIN_TRGM * 0.85) add(r.id, Math.round(score * 1000) / 1000, words ? "name_words" : "name", q);
+    // the name layers are the New request page's search (one implementation, 30 Nov): exact code / name
+    // (punctuation-insensitive), confirmed aliases (Arabic too), name prefix / contains, similar spelling, ingredients
+    const found = await matchProductIds(companyId, q);
+    for (const [id, h] of found) {
+      if (h.reason === "exact") add(id, 1, "exact_name", q);
+      else if (h.reason === "alias") add(id, 0.95, "alias", q);
+      else if (h.reason === "name") add(id, Math.round(Math.min(0.9, h.score) * 1000) / 1000, "name_words", q);
+      else if (h.reason === "similar") add(id, Math.round(0.85 * h.score * 1000) / 1000, "name", q);
+      else if (h.reason === "ingredient") add(id, 0.5, "ingredient", q);
     }
 
     if (companyId) {
