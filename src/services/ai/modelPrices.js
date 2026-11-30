@@ -57,6 +57,17 @@ export const MODEL_PRICES = [
     outputPerMillion: null, // TODO(owner) — includes thinking tokens
     longContext: { aboveInputTokens: 200_000, inputPerMillion: null, cachedInputPerMillion: null, outputPerMillion: null }, // TODO(owner)
   },
+  // 30 Nov: gemini-3.1-pro-preview priced (paid tier, Standard; Flex = half). Used only by the
+  // harvest (intake.harvest / harvest_verify in harvestAi.js): it reads every page of a dropped
+  // file and infers the certificate facts, which the flash models got wrong (see harvestModel()
+  // in modelRegistry.js — a flash / lite model is refused there). Calls before this date stay unpriced.
+  {
+    modelId: MODEL_IDS.GEMINI_3_1_PRO_PREVIEW,
+    effectiveFrom: "2026-11-30",
+    ...r(2.0, 0.2, 12.0),
+    flex: r(1.0, 0.2, 6.0),
+    longContext: { aboveInputTokens: 200_000, ...r(4.0, 0.4, 18.0) },
+  },
 ];
 
 const isPrice = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
