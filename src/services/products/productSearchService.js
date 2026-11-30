@@ -259,10 +259,10 @@ export async function matchProductIds(companyId, q) {
 /** The company's recent / most-used products (empty query): the lines of its last requests and invoices, then the newest */
 async function recentProductIds(companyId, take) {
   const used = await prisma.$queryRaw`
-    SELECT i."product_id" AS "id", count(*)::int AS "n", max(i."created_at") AS "last"
+    SELECT i."product_id" AS "id", count(*)::int AS "n", max(v."created_at") AS "last"
     FROM "invoice_items" i JOIN "invoices" v ON v."id" = i."invoice_id"
-    WHERE v."company_id" = ${companyId} AND i."product_id" IS NOT NULL AND i."created_at" > now() - interval '180 days'
-    GROUP BY i."product_id" ORDER BY max(i."created_at") DESC, count(*) DESC LIMIT ${take * 3}`;
+    WHERE v."company_id" = ${companyId} AND i."product_id" IS NOT NULL AND v."created_at" > now() - interval '180 days'
+    GROUP BY i."product_id" ORDER BY max(v."created_at") DESC, count(*) DESC LIMIT ${take * 3}`;
   const ids = used.map((r) => r.id);
   if (ids.length < take) {
     const newest = await prisma.product.findMany({ where: { companyId, id: { notIn: ids } }, orderBy: { updatedAt: "desc" }, take: take * 3 - ids.length, select: { id: true } });
