@@ -459,7 +459,7 @@ async function expressView(batch) {
     templates: Object.entries(ex.templates || {}).map(([versionId, t]) => ({ versionId, ...t })),
     generation: g && { planned: g.planned || [], missing: g.missing || [], missingTypes: g.missingTypes || [], problem: g.problem || null, problemCode: g.problemCode || null, certificateBatchId: g.certificateBatchId || null, invoiceId: g.invoiceId || null, exportProblem: g.exportProblem || null, nothingNew: !!g.nothingNew },
     // Part D: the one certificate request this drop made or added to (its page: the product × certificate matrix)
-    request: g?.requestId ? { id: g.requestId, link: `/certificates/requests/${g.requestId}`, added: !!g.addedToRequest, sameFiles: !!g.sameFiles } : null,
+    request: g?.requestId ? { id: g.requestId, link: `/certificates/requests/${g.requestId}`, added: !!g.addedToRequest, sameFiles: !!g.sameFiles, sameProducts: !!g.sameProducts, canMakeNew: !!(g.sameFiles || g.sameProducts) } : null,
     replyAr: ex.replyAr || null,
     certificates: ex.certificates || [],
     files: ex.files || null,

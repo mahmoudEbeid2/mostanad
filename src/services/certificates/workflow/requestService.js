@@ -151,6 +151,19 @@ export async function sameFilesRequest({ companyId, batchId, hours = SAME_FILES_
 }
 
 /**
+ * Item 11 (28 Nov): the same products asked again for the same company soon after (other files, or
+ * by name only) — the latest request made within `hours` whose products are exactly these, or null.
+ * The card says so and offers «افتح الطلب» / «طلب جديد»; nothing is made twice silently.
+ */
+export async function sameProductsRequest({ companyId, productIds, exceptIds = [], hours = SAME_FILES_HOURS }) {
+  const mine = [...new Set(productIds.filter(Boolean))].sort().join(",");
+  if (!mine) return null;
+  const since = new Date(Date.now() - hours * 3600_000);
+  const recent = await prisma.invoice.findMany({ where: { companyId, origin: "direct", createdAt: { gte: since }, id: { notIn: exceptIds } }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, header: true, items: { select: { productId: true } } } });
+  return recent.find((r) => [...new Set(r.items.map((i) => i.productId).filter(Boolean))].sort().join(",") === mine) || null;
+}
+
+/**
  * Add lines (products not on the request yet) and certificate types to a request.
  * lines: [{ productId, packing?, quantity?, lotNo? }] → { newItemIds, newCodes }
  */

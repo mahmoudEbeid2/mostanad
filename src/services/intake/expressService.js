@@ -8,7 +8,7 @@ import { getReadiness } from "../certificates/templates/readinessService.js";
 import { fieldsForAreas, testRowFields } from "../certificates/templates/autoMap.js";
 import { applyPageDiff } from "../certificates/templates/pageDiff.js";
 import { harvestGate, HARVEST_WAIT_MS } from "../harvest/harvestAi.js";
-import { createRequest, addToRequest, conversationRequest, sameFilesRequest } from "../certificates/workflow/requestService.js";
+import { createRequest, addToRequest, conversationRequest, sameFilesRequest, sameProductsRequest } from "../certificates/workflow/requestService.js";
 import { startGeneration, isBlocking } from "../certificates/generation/batchService.js";
 import { inferProductGaps } from "../harvest/harvestInfer.js";
 import { fromDocuments, missingFor, missingMessageAr, setRequestConsignee, fieldLabelAr, filledFrom } from "../certificates/generation/batchAnswer.js";
@@ -481,8 +481,10 @@ async function generate(batch, items, ex) {
     // …and the same files dropped again soon (another conversation, a second drop) reuse the earlier request
     const inConversation = ex.newRequest ? null : await conversationRequest({ companyId, conversationId: batch.conversationId });
     const sameFiles = ex.newRequest || inConversation ? null : await sameFilesRequest({ companyId, batchId: batch.id });
-    const existing = inConversation || sameFiles;
-    const reused = sameFiles ? { sameFiles: true } : {};
+    // item 11: other files (or names only) for exactly the same products, soon after → the same request
+    const sameProducts = ex.newRequest || inConversation || sameFiles ? null : await sameProductsRequest({ companyId, productIds });
+    const existing = inConversation || sameFiles || sameProducts;
+    const reused = sameFiles ? { sameFiles: true } : sameProducts ? { sameProducts: true } : {};
     let requestId;
     let only = null;
     if (existing) {
@@ -562,8 +564,8 @@ export function expressSteps(batch, items, ex) {
   const notMade = reusedRequest ? [] : ex.notMade || (certs ? [] : notMadeTypes(ex.requestedTypes));
   if (ex.stage === "done" && reusedRequest) {
     const n = reusedRequest.certificates;
-    const earlier = g.sameFiles ? "نفس الملفات اتبعتت قبل كده" : "مفيش حاجة جديدة في الملفات دي";
-    const earlierEn = g.sameFiles ? "The same files were sent before" : "Nothing new in these files";
+    const earlier = g.sameFiles ? "نفس الملفات اتبعتت قبل كده" : g.sameProducts ? "نفس المنتجات اتطلبت قبل كده" : "مفيش حاجة جديدة في الملفات دي";
+    const earlierEn = g.sameFiles ? "The same files were sent before" : g.sameProducts ? "The same products were asked for before" : "Nothing new in these files";
     steps.push({ key: "certificates", status: "ok", link: reusedRequest.link, ar: `${earlier} — استخدمنا الطلب اللي اتعمل قبلها${n ? ` (${n} شهادة)` : ""}، افتحه`, en: `${earlierEn} — the earlier request was reused${n ? ` (${n} certificates)` : ""}; open it` });
   } else if (ex.stage === "done") {
     const why = g.problemCode ? PROBLEM_AR[g.problemCode] : !certs ? PROBLEM_AR.no_templates : null;
@@ -722,13 +724,13 @@ export const EXPRESS_NOT_READY = NOT_READY;
 
 /**
  * POST /intake/batches/:id/express/new-request — the card's «طلب جديد» on a drop that reused an
- * earlier request (same files): the drafts are made again on a new request of their own.
+ * earlier request (same files, or the same products): the drafts are made again on a new request of their own.
  */
 export async function expressAsNewRequest(batchId) {
   const batch = await prisma.intakeBatch.findUnique({ where: { id: batchId } });
   if (!batch || batch.mode !== "express") throw Object.assign(new Error("This drop isn't an urgent order"), { statusCode: 409 });
   const ex = { ...(batch.express || {}) };
-  if (!ex.generation?.requestId || ex.generation.sameFiles !== true) throw Object.assign(new Error("This drop already has its own request"), { statusCode: 409 });
+  if (!ex.generation?.requestId || ex.generation.sameFiles !== true && ex.generation.sameProducts !== true) throw Object.assign(new Error("This drop already has its own request"), { statusCode: 409 });
   if (ex.stage !== "done") throw Object.assign(new Error("Wait until this drop has finished"), { statusCode: 409 });
   await save(batchId, { ...ex, newRequest: true, stage: "generate", generation: null, certificates: [], files: null, missing: null, finishedAt: null });
   await enqueueRaw(QUEUES.template, "intakeExpress", { batchId }, { attempts: 600, backoff: { type: "fixed", delay: 3000 } });
