@@ -32,7 +32,12 @@ const requestBody = z.object({
   customer: z.object({ customerName: z.string().max(300).optional(), customerAddress: z.string().max(600).optional(), customerCountry: z.string().max(80).optional(), customerPhone: z.string().max(60).optional() }).nullable().optional(),
   language: z.enum(["en", "ar", "en_ar"]).nullable().optional(),
   templateIds: z.array(z.string().uuid()).max(10).optional(),
+  // New request page (30 Nov): one issue date, the uploaded invoice the lines came from, «Remember for <company>»
+  issueDate: z.string().max(10).nullable().optional(),
+  sourceInvoiceId: z.string().uuid().nullable().optional(),
+  rememberDefaults: z.boolean().optional(),
 });
+export const previewRequest = catchAsync(async (req, res) => ok(res, await requests.previewLines({ companyId: companyFor(req), ...parse(z.object({ companyId: z.string().uuid().optional(), text: z.string().max(20000) }), req.body) })));
 export const createRequest = catchAsync(async (req, res) => ok(res, await requests.createRequest({ companyId: companyFor(req), userId: actorId(req), ...parse(requestBody, req.body) }), 201));
 export const listRequests = catchAsync(async (req, res) => ok(res, await requests.listRequests(scopeOf(req), parse(z.object({ companyId: z.string().uuid().optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }), req.query))));
 export const getRequest = catchAsync(async (req, res) => ok(res, await requests.getRequest(req.params.id, scopeOf(req))));

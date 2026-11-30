@@ -88,13 +88,17 @@ export async function addPackVariant(id, companyId, lineId, { fromProductId }) {
  * customer: the consignee an HC / FSC prints; language: the output language asked for (kept on the request);
  * templateIds: a chosen template per type — it is used for that type instead of the most specific one
  */
-export async function createRequest({ companyId, userId = null, text = null, lines = [], certificateCodes = null, country = null, customer = null, language = null, templateIds = [], meta = null, reviewed = false }) {
+export async function createRequest({ companyId, userId = null, text = null, lines = [], certificateCodes = null, country = null, customer = null, language = null, templateIds = [], issueDate = null, sourceInvoiceId = null, rememberDefaults = false, meta = null, reviewed = false }) {
   const wanted = [...(lines || []), ...linesFromText(text)];
   if (!wanted.length) throw new CertError("LINES_REQUIRED", "Paste the product names, or choose the products", 400);
   if (wanted.length > 200) throw new CertError("TOO_MANY_LINES", "At most 200 lines in one request", 400);
   const codes = [...new Set((certificateCodes?.length ? certificateCodes : DEFAULT_CODES).map((c) => String(c).toUpperCase()))];
   const types = await prisma.certificateType.findMany({ where: { companyId, code: { in: codes }, isActive: true }, select: { id: true, code: true } });
   const chosen = await chosenTemplates(companyId, templateIds, types);
+  if (issueDate && (!/^\d{4}-\d{2}-\d{2}$/.test(issueDate) || Number.isNaN(new Date(issueDate).getTime()))) throw new CertError("INVALID_DATE", "issueDate is YYYY-MM-DD (or empty for today)", 400);
+  // New request page (30 Nov): the lines of an uploaded invoice — the invoice is the company's
+  const fromInvoice = sourceInvoiceId ? await prisma.invoice.findFirst({ where: { id: sourceInvoiceId, companyId }, select: { id: true, header: true } }) : null;
+  if (sourceInvoiceId && !fromInvoice) throw notFound("Invoice");
   const matched = [];
   for (const l of wanted) matched.push({ line: l, m: await matchLine(companyId, l) });
   const source = await fileStore.putFile({ companyId, kind: "direct_request", buffer: Buffer.from(JSON.stringify({ kind: "certificate_request", lines: wanted, codes, by: userId, at: new Date().toISOString() }, null, 2)), mimeType: "application/json", originalName: `request ${wanted.length} products.json`, ext: "json" });
@@ -113,7 +117,8 @@ export async function createRequest({ companyId, userId = null, text = null, lin
         invoiceDate: { iso: today, raw: today },
         direct: true,
         ...consigneeOf(customer),
-        request: { codes, ...(language ? { language } : {}), ...(chosen.length ? { templateIds: chosen } : {}), ...(meta || {}) },
+        ...(fromInvoice ? { invoiceNumber: fromInvoice.header?.invoiceNumber || null } : {}),
+        request: { codes, ...(language ? { language } : {}), ...(chosen.length ? { templateIds: chosen } : {}), ...(issueDate ? { issueDate } : {}), ...(fromInvoice ? { sourceInvoiceId: fromInvoice.id } : {}), ...(meta || {}) },
       },
       headerExtracted: {},
       uploadedByUserId: userId,
@@ -130,7 +135,34 @@ export async function createRequest({ companyId, userId = null, text = null, lin
       },
     },
   });
+  // «Remember for <company>»: the settings become the company's defaults on the New request page
+  if (rememberDefaults) await saveRequestDefaults(companyId, { customer: consigneeOf(customer), country: clean(country)?.toUpperCase().slice(0, 2) || null, language: language || null, codes });
   return getRequest(invoice.id, companyId);
+}
+
+/** The New request page's defaults of a company: { customer, country, language, codes } (certificateSettings.requestDefaults) */
+export async function saveRequestDefaults(companyId, defaults) {
+  const co = await prisma.company.findUnique({ where: { id: companyId }, select: { certificateSettings: true } });
+  if (!co) throw notFound("Company");
+  await prisma.company.update({ where: { id: companyId }, data: { certificateSettings: { ...(co.certificateSettings || {}), requestDefaults: { ...defaults, savedAt: new Date().toISOString() } } } });
+}
+
+/**
+ * POST /certificate-requests/preview { companyId, text } — the pasted names matched before the request is
+ * opened (New request page, «Paste names»): one row per name, in the order written; a name in several packs
+ * is `ambiguous` with one candidate per pack — it never blocks the other lines. Nothing is written.
+ * → { lines: [{ asked, pack, status: matched | ambiguous | new_pack | unmatched, productId?, name?, candidates[] }] }
+ */
+export async function previewLines({ companyId, text }) {
+  const wanted = linesFromText(text);
+  if (!wanted.length) throw new CertError("LINES_REQUIRED", "Paste the product names", 400);
+  if (wanted.length > 200) throw new CertError("TOO_MANY_LINES", "At most 200 lines in one request", 400);
+  const lines = [];
+  for (const l of wanted) {
+    const m = await matchLine(companyId, l);
+    lines.push({ asked: l.name, pack: m.pack || null, status: m.status, ...(m.productId ? { productId: m.productId, name: m.name } : {}), candidates: m.candidates || [] });
+  }
+  return { lines };
 }
 
 const consigneeOf = (c) => Object.fromEntries(["customerName", "customerAddress", "customerCountry", "customerPhone"].map((k) => [k, clean(c?.[k])]).filter(([, v]) => v));
@@ -243,9 +275,17 @@ export async function resolveLine(id, companyId, lineId, { productId }) {
 /** POST /certificate-requests/:id/generate — drafts for every matched line × asked type that has a ready template */
 export async function generateRequest(id, companyId, userId) {
   const inv = await loadRequest(id, companyId);
-  if (inv.items.some((i) => i.matchStatus !== "matched")) throw new CertError("LINES_UNCLEAR", "Choose the product of every unclear line first", 409, { lines: inv.items.filter((i) => i.matchStatus !== "matched").map((i) => i.id) });
+  // New request page (30 Nov): an unclear line never blocks the others — the matched lines are made now,
+  // an unclear one once its product is chosen (a later «Make the certificates» makes only what isn't made yet)
+  const matched = inv.items.filter((i) => i.matchStatus === "matched");
+  if (!matched.length) throw new CertError("LINES_UNCLEAR", "Choose the product of every unclear line first", 409, { lines: inv.items.map((i) => i.id) });
   if (inv.status === "review") await prisma.invoice.update({ where: { id }, data: { status: "ready", reviewedAt: new Date() } });
-  return startGeneration(id, inv.companyId, userId);
+  const made = await prisma.certificateItem.findMany({ where: { certificate: { invoiceId: id, status: { notIn: ["failed", "void"] } } }, select: { invoiceItemId: true } });
+  if (!made.length) return startGeneration(id, inv.companyId, userId);
+  const done = new Set(made.map((m) => m.invoiceItemId));
+  const fresh = matched.filter((i) => !done.has(i.id)).map((i) => i.id);
+  if (!fresh.length) throw new CertError("NOTHING_TO_GENERATE", "Every line already has its certificates", 409);
+  return startGeneration(id, inv.companyId, userId, { only: { itemIds: fresh, codes: [] } });
 }
 
 // ── the matrix ───────────────────────────────────────────────────────────────

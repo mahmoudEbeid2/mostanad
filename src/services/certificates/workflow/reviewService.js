@@ -98,7 +98,8 @@ export async function getCertificateSettings(companyId) {
   const co = await prisma.company.findUnique({ where: { id: companyId }, select: { certificateSettings: true } });
   if (!co) throw notFound("Company");
   const set = co.certificateSettings?.separateReviewer;
-  return { separateReviewer: typeof set === "boolean" ? set : null, effective: await reviewerMustDiffer(companyId) };
+  // requestDefaults: the New request page's «Remember for <company>» (customer, country, language, codes)
+  return { separateReviewer: typeof set === "boolean" ? set : null, effective: await reviewerMustDiffer(companyId), requestDefaults: co.certificateSettings?.requestDefaults || null };
 }
 
 /**

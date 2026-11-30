@@ -265,6 +265,9 @@ export async function restoreVersion(id, companyId, userId, n, { expectedVersion
 }
 
 // ── PDF ──────────────────────────────────────────────────────────────────────
+// New request page (30 Nov): the request's customer and destination name its files — "certificates-INV-12-ACME-OM.zip"
+const batchFileStem = (inv, batchId) =>
+  [safe(inv?.header?.invoiceNumber) || batchId.slice(0, 8), safe(inv?.header?.customerName), safe(inv?.country)].filter(Boolean).join("-").slice(0, 120);
 const safe = (s) =>
   String(s || "")
     .normalize("NFKD")
@@ -636,8 +639,8 @@ export async function getCombinedPdf(batchId, companyId) {
   const batch = await loadBatch(batchId, companyId);
   if (!batch.combinedPdfFileId) throw new CertError("PDF_NOT_EXPORTED", "Export the batch first", 404);
   const { row, buffer } = await fileStore.readFile(batch.combinedPdfFileId, { companyId: batch.companyId });
-  const inv = await prisma.invoice.findUnique({ where: { id: batch.invoiceId }, select: { header: true } });
-  return { row, buffer, fileName: `certificates-${safe(inv?.header?.invoiceNumber) || batchId.slice(0, 8)}.pdf` };
+  const inv = await prisma.invoice.findUnique({ where: { id: batch.invoiceId }, select: { header: true, country: true } });
+  return { row, buffer, fileName: `certificates-${batchFileStem(inv, batchId)}.pdf` };
 }
 
 /** GET /certificate-batches/:id/zip */
@@ -645,6 +648,6 @@ export async function getZip(batchId, companyId) {
   const batch = await loadBatch(batchId, companyId);
   if (!batch.zipFileId) throw new CertError("ZIP_NOT_EXPORTED", "Export the batch first", 404);
   const { row, buffer } = await fileStore.readFile(batch.zipFileId, { companyId: batch.companyId });
-  const inv = await prisma.invoice.findUnique({ where: { id: batch.invoiceId }, select: { header: true } });
-  return { row, buffer, fileName: `certificates-${safe(inv?.header?.invoiceNumber) || batchId.slice(0, 8)}.zip` };
+  const inv = await prisma.invoice.findUnique({ where: { id: batch.invoiceId }, select: { header: true, country: true } });
+  return { row, buffer, fileName: `certificates-${batchFileStem(inv, batchId)}.zip` };
 }
