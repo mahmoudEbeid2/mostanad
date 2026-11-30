@@ -28,7 +28,7 @@ async function planInputs(invoice) {
   return { items, templates };
 }
 
-export const selectorInvoice = (invoice) => ({ country: invoice.country, brandId: invoice.brandId, certificateTypeIds: invoice.certificateTypeIds ?? null });
+export const selectorInvoice = (invoice) => ({ country: invoice.country, brandId: invoice.brandId, certificateTypeIds: invoice.certificateTypeIds ?? null, templateIds: invoice.header?.request?.templateIds || null });
 
 export async function computePlan(invoice) {
   const { items, templates } = await planInputs(invoice);

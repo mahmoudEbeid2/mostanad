@@ -28,6 +28,10 @@ const requestBody = z.object({
   lines: z.array(z.object({ productId: z.string().uuid().optional(), name: z.string().max(200).optional(), packing: z.string().max(80).optional(), lotNo: z.string().max(80).optional(), lotSize: z.string().max(40).optional(), lotUnit: z.string().max(20).optional(), quantity: z.string().max(40).optional() })).max(200).optional(),
   certificateCodes: z.array(z.string().min(2).max(10)).max(10).optional(),
   country: z.string().max(60).nullable().optional(),
+  // item 13: the request form's customer, output language and templates (one per type at most)
+  customer: z.object({ customerName: z.string().max(300).optional(), customerAddress: z.string().max(600).optional(), customerCountry: z.string().max(80).optional(), customerPhone: z.string().max(60).optional() }).nullable().optional(),
+  language: z.enum(["en", "ar", "en_ar"]).nullable().optional(),
+  templateIds: z.array(z.string().uuid()).max(10).optional(),
 });
 export const createRequest = catchAsync(async (req, res) => ok(res, await requests.createRequest({ companyId: companyFor(req), userId: actorId(req), ...parse(requestBody, req.body) }), 201));
 export const listRequests = catchAsync(async (req, res) => ok(res, await requests.listRequests(scopeOf(req), parse(z.object({ companyId: z.string().uuid().optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }), req.query))));

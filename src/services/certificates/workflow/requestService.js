@@ -84,14 +84,17 @@ export async function addPackVariant(id, companyId, lineId, { fromProductId }) {
 
 /**
  * POST /certificate-requests { companyId, text? | lines?: [{ productId? | name, packing?, lotNo?, lotSize?, lotUnit?, quantity? }],
- *   certificateCodes? (default COA, COC, HC, FSC), country? } → the request with its matrix
+ *   certificateCodes? (default COA, COC, HC, FSC), country?, customer?, language?, templateIds? } → the request with its matrix
+ * customer: the consignee an HC / FSC prints; language: the output language asked for (kept on the request);
+ * templateIds: a chosen template per type — it is used for that type instead of the most specific one
  */
-export async function createRequest({ companyId, userId = null, text = null, lines = [], certificateCodes = null, country = null, meta = null, reviewed = false }) {
+export async function createRequest({ companyId, userId = null, text = null, lines = [], certificateCodes = null, country = null, customer = null, language = null, templateIds = [], meta = null, reviewed = false }) {
   const wanted = [...(lines || []), ...linesFromText(text)];
   if (!wanted.length) throw new CertError("LINES_REQUIRED", "Paste the product names, or choose the products", 400);
   if (wanted.length > 200) throw new CertError("TOO_MANY_LINES", "At most 200 lines in one request", 400);
   const codes = [...new Set((certificateCodes?.length ? certificateCodes : DEFAULT_CODES).map((c) => String(c).toUpperCase()))];
   const types = await prisma.certificateType.findMany({ where: { companyId, code: { in: codes }, isActive: true }, select: { id: true, code: true } });
+  const chosen = await chosenTemplates(companyId, templateIds, types);
   const matched = [];
   for (const l of wanted) matched.push({ line: l, m: await matchLine(companyId, l) });
   const source = await fileStore.putFile({ companyId, kind: "direct_request", buffer: Buffer.from(JSON.stringify({ kind: "certificate_request", lines: wanted, codes, by: userId, at: new Date().toISOString() }, null, 2)), mimeType: "application/json", originalName: `request ${wanted.length} products.json`, ext: "json" });
@@ -105,7 +108,13 @@ export async function createRequest({ companyId, userId = null, text = null, lin
       country: clean(country)?.toUpperCase().slice(0, 2) || null,
       certificateTypeIds: types.map((t) => t.id),
       // meta (28 Nov, a chat drop): { conversationId, intakeBatchIds } — a second drop of the conversation adds to it
-      header: { invoiceNumber: null, invoiceDate: { iso: today, raw: today }, direct: true, request: { codes, ...(meta || {}) } },
+      header: {
+        invoiceNumber: null,
+        invoiceDate: { iso: today, raw: today },
+        direct: true,
+        ...consigneeOf(customer),
+        request: { codes, ...(language ? { language } : {}), ...(chosen.length ? { templateIds: chosen } : {}), ...(meta || {}) },
+      },
       headerExtracted: {},
       uploadedByUserId: userId,
       ...(reviewed ? { reviewedAt: new Date(), reviewedByUserId: userId } : {}),
@@ -122,6 +131,23 @@ export async function createRequest({ companyId, userId = null, text = null, lin
     },
   });
   return getRequest(invoice.id, companyId);
+}
+
+const consigneeOf = (c) => Object.fromEntries(["customerName", "customerAddress", "customerCountry", "customerPhone"].map((k) => [k, clean(c?.[k])]).filter(([, v]) => v));
+
+/** The templates chosen on the form: the company's, active, of a type asked for, one per type — else 400 */
+async function chosenTemplates(companyId, ids = [], types = []) {
+  if (!ids?.length) return [];
+  const rows = await prisma.certificateTemplate.findMany({ where: { id: { in: ids }, companyId, archivedAt: null }, select: { id: true, name: true, certificateTypeId: true, activeVersionId: true } });
+  for (const id of ids) {
+    const t = rows.find((r) => r.id === id);
+    if (!t) throw new CertError("TEMPLATE_NOT_FOUND", "A chosen template isn't one of this company's", 400);
+    if (!t.activeVersionId) throw new CertError("TEMPLATE_NOT_READY", `Template «${t.name}» has no active version`, 400);
+    if (!types.some((x) => x.id === t.certificateTypeId)) throw new CertError("TEMPLATE_TYPE_NOT_ASKED", `Template «${t.name}» is of a type this request doesn't ask for`, 400);
+  }
+  const perType = new Set(rows.map((r) => r.certificateTypeId));
+  if (perType.size !== rows.length) throw new CertError("TEMPLATE_TWICE", "Choose at most one template per certificate type", 400);
+  return rows.map((r) => r.id);
 }
 
 /** The conversation's open request for this company (the latest), or null — a second drop adds to it */
@@ -319,7 +345,7 @@ export async function getRequest(id, companyId) {
   const certs = await prisma.certificate.findMany({ where: { invoiceId: id, status: { notIn: ["pending", "void"] } }, include: { items: { select: { invoiceItemId: true } }, certificateType: { select: { code: true } } }, orderBy: [{ revisionNumber: "desc" }, { createdAt: "desc" }] });
   // which template each line × type would use, and whether it's ready
   const templates = await usableTemplates({ companyId: inv.companyId });
-  const plan = selectTemplates({ invoice: { country: inv.country, brandId: inv.brandId, certificateTypeIds: types.map((t) => t.id) }, items: inv.items.filter((i) => i.productId).map((i) => ({ ...i, product: i.product })), templates });
+  const plan = selectTemplates({ invoice: { country: inv.country, brandId: inv.brandId, certificateTypeIds: types.map((t) => t.id), templateIds: inv.header?.request?.templateIds || null }, items: inv.items.filter((i) => i.productId).map((i) => ({ ...i, product: i.product })), templates });
   const ready = await readinessMap(plan.entries.map((e) => e.templateVersionId));
   const rows = [];
   const outstanding = [];
@@ -364,7 +390,7 @@ export async function getRequest(id, companyId) {
     });
   }
   const batch = await prisma.certificateBatch.findFirst({ where: { invoiceId: id }, orderBy: { createdAt: "desc" }, select: { id: true, status: true, zipFileId: true, combinedPdfFileId: true } });
-  return { request: { id: inv.id, companyId: inv.companyId, status: inv.status, country: inv.country, createdAt: inv.createdAt, issueDate: inv.header?.request?.issueDate || null }, codes, rows, outstanding, batch: batch ? { id: batch.id, status: batch.status, zip: !!batch.zipFileId, combinedPdf: !!batch.combinedPdfFileId } : null };
+  return { request: { id: inv.id, companyId: inv.companyId, status: inv.status, country: inv.country, createdAt: inv.createdAt, issueDate: inv.header?.request?.issueDate || null, customer: consigneeOf(inv.header), language: inv.header?.request?.language || null, templateIds: inv.header?.request?.templateIds || [] }, codes, rows, outstanding, batch: batch ? { id: batch.id, status: batch.status, zip: !!batch.zipFileId, combinedPdf: !!batch.combinedPdfFileId } : null };
 }
 
 /**

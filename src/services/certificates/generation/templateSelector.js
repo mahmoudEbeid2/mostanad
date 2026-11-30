@@ -8,7 +8,8 @@
 // The slot-uniqueness rule makes ties impossible within one (type, scope).
 //
 // input:
-//   invoice:   { country, brandId, certificateTypeIds? }   certificateTypeIds: null = every type, an array = only those
+//   invoice:   { country, brandId, certificateTypeIds?, templateIds? }   certificateTypeIds: null = every type, an array = only those;
+//              templateIds: the request form's chosen templates — a type with one uses it for every line
 //   items:     [{ id, lineNo, matchStatus, productId, data: { name, batchNo, … }, product: { id, name, brandId, brand?: { name } } }]
 //   templates: active templates [{ id, name, certificateTypeId, certificateType: { code, name }, brandId, brand?: { name }, country, scope,
 //                                  activeVersionId, activeVersion?: { versionNumber } }]
@@ -57,12 +58,13 @@ export function selectTemplates({ invoice, items, templates }) {
   const gaps = [];
   const covered = new Set();
   const perInvoice = new Map(); // templateVersionId → entry
+  const picked = new Set(invoice.templateIds || []);
 
   for (const [, group] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const sample = group[0];
     for (const item of lines) {
       const ctx = { brandId: lineBrandId(item, invoice), country: invoice.country || null };
-      const t = pickTemplate(group, ctx);
+      const t = group.find((x) => picked.has(x.id) && x.activeVersionId) || pickTemplate(group, ctx);
       if (!t) {
         gaps.push({
           invoiceItemId: item.id,
