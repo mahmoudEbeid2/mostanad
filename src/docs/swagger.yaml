@@ -107,6 +107,10 @@ paths:
     $ref: './paths/products/catalog.yaml'
   /products/verify-label:
     $ref: './paths/products/verify-label.yaml'
+  /products/search:
+    $ref: './paths/products/products-search.yaml'
+  /products/{id}/aliases:
+    $ref: './paths/products/products-id-aliases.yaml'
   /products/{id}:
     $ref: './paths/products/products-id.yaml'
   /plans:

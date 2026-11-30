@@ -1,0 +1,42 @@
+get:
+  tags:
+    - Products
+  summary: Search products (New request page, assistant)
+  description: |
+    One company's products for a query, grouped by name + brand with every pack (each pack its own product id).
+    Layers in rank order, each hit naming its `reason`: `exact` (product code or name, case-, space- and punctuation-insensitive:
+    "ADDE120" = "ADD-E120"), `alias` (a name a person confirmed, Arabic included), `name` (prefix / contains), `similar`
+    (pg_trgm spelling), `ingredient` (every part of the query names an active ingredient; vit = vitamin, B12 = cyanocobalamin,
+    E = tocopherol). Arabic letter forms and Arabic-Indic digits are folded. An empty `q` returns the company's recent products
+    (`reason: recent`). Each hit lists the products' latest certificates per type (`status` approved / draft / in_review …,
+    `validTo` and `expired` when the certificate prints a validity).
+
+    A company user always searches its own company; a system user must pass `companyId`.
+  parameters:
+    - { name: companyId, in: query, schema: { type: string, format: uuid } }
+    - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+    - { name: form, in: query, schema: { type: string, enum: [oral, injectable] } }
+    - { name: hasCertificate, in: query, schema: { type: string, enum: ["true", "false"] }, description: "true: an approved certificate exists; false: none yet" }
+    - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+  responses:
+    '200':
+      description: Results
+      content:
+        application/json:
+          example:
+            status: success
+            data:
+              query: oligvet
+              total: 1
+              results:
+                - key: "oligovet|b1"
+                  name: OLIGOVET
+                  brand: ADDVET
+                  form: oral
+                  reason: similar
+                  score: 0.45
+                  ingredients: "Zinc 5 g, Copper 1 g, Vitamin B12 60 µg — per 100 mL"
+                  packs: [{ productId: "…", pack: "100 mL", code: null }, { productId: "…", pack: "1 L", code: null }]
+                  certificates: [{ productId: "…", pack: "1 L", type: FSC, status: approved, validTo: "2027-03-31", expired: false }]
+    '400':
+      $ref: '../../components/components.yaml#/components/responses/BadRequestError'
