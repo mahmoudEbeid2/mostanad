@@ -11,6 +11,7 @@ import { summaryAr } from "../harvest/harvestService.js";
 import { createProduct } from "../productService.js";
 import { newEntities, ACTIONS } from "./intakeResolve.js";
 import { expressSteps, certificateFilesWithoutTemplate, makeTemplatesFromFiles, expressAsNewRequest } from "./expressService.js";
+import { ensureDefaultTypes } from "../certificates/types/certificateTypeService.js";
 
 // "ارفع ملفاتك" — drop any files (many, a folder, a .zip) and the system works out
 // what each one is and whose, proposes what to create, and files everything when
@@ -356,6 +357,7 @@ export async function startExecute(actor, batchId, { revisions = {} } = {}) {
     if (e.company?.id) return e.company.id;
     if (!companyIds.has(key(e.company))) {
       const c = await prisma.company.create({ data: { name: e.company.name, username: await uniqueUsername(e.company.name), password: await bcrypt.hash(crypto.randomBytes(24).toString("hex"), 12) }, select: { id: true, name: true } });
+      await ensureDefaultTypes(c.id);
       await record("company", c, itemId, c.id);
       created.companies.push(c);
       companyIds.set(key(e.company), c.id);

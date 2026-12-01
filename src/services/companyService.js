@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma.js";
 import AppError from "../utils/appError.js";
 import { PrismaFeatures } from "../utils/PrismaFeatures.js";
 import { excludeFields } from "../utils/helpers.js";
+import { ensureDefaultTypes } from "./certificates/types/certificateTypeService.js";
 
 const excludePassword = (company) => excludeFields(company, ["password"]);
 
@@ -28,6 +29,7 @@ export const createCompany = async (data) => {
   const company = await prisma.company.create({
     data: { name, username, password: hashedPassword, email, phone, address },
   });
+  await ensureDefaultTypes(company.id); // COA / COC / HC / FSC from the start (QA 1 Dec)
 
   return excludePassword(company);
 };

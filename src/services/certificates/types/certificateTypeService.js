@@ -85,3 +85,16 @@ export async function deleteType(id, companyId) {
 }
 
 export const getType = load;
+
+// QA 1 Dec: a new company (MAXVET) met "Create a certificate type first" on its templates page. Every company
+// has the client's four types from the start, so a template can be uploaded right away.
+export const DEFAULT_TYPE_CODES = ["COA", "COC", "HC", "FSC"];
+const DEFAULT_NAMES = { COA: "Certificate of Analysis", COC: "Certificate of Composition", HC: "Health Certificate", FSC: "Free Sale Certificate" };
+
+/** The four default types for a company; one it already has (active or switched off) is left as it is. → codes added */
+export async function ensureDefaultTypes(companyId, db = prisma) {
+  const have = new Set((await db.certificateType.findMany({ where: { companyId }, select: { code: true } })).map((t) => t.code));
+  const missing = DEFAULT_TYPE_CODES.filter((c) => !have.has(c));
+  if (missing.length) await db.certificateType.createMany({ data: missing.map((code) => ({ companyId, code, name: DEFAULT_NAMES[code] })), skipDuplicates: true });
+  return missing;
+}
