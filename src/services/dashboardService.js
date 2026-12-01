@@ -77,12 +77,18 @@ export const getDashboardStatsData = async () => {
     processing: 0,
     completed: 0,
     failed: 0,
+    cancelled: 0, // dismissed (an old failure cleared) or cancelled: its own count, never in the completion rate (QA 1 Dec)
   };
   tasksByStatus.forEach((item) => {
     if (item.status in taskStatusBreakdown) {
       taskStatusBreakdown[item.status] = item._count.id;
+    } else if (["dismissed", "cancelled"].includes(item.status)) {
+      taskStatusBreakdown.cancelled += item._count.id;
     }
   });
+  // what the completion rate is out of: every task but the cancelled ones (841 total, 103 cleared → 738 / 738 = 100%)
+  const countedTasks = totalTasks - taskStatusBreakdown.cancelled;
+  const completionRate = countedTasks ? Math.round((taskStatusBreakdown.completed / countedTasks) * 100) : 0;
 
   // Group tasks by type
   const tasksByType = await prisma.backgroundTask.groupBy({
@@ -142,6 +148,8 @@ export const getDashboardStatsData = async () => {
     },
     tasks: {
       total: totalTasks,
+      counted: countedTasks,
+      completionRate,
       byStatus: taskStatusBreakdown,
       byType: taskTypeBreakdown,
     },
