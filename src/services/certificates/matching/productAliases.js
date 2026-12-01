@@ -31,3 +31,17 @@ export async function confirmAlias({ companyId, name, productId, userId = null, 
     update: { productId, ...confirmed, timesUsed: { increment: 1 } },
   });
 }
+
+/** The confirmed names of one product of the company → [{ id, name, origin, confirmedAt, timesUsed }] | null (not its product) */
+export async function listAliases({ companyId, productId }) {
+  const product = await prisma.product.findFirst({ where: { id: productId, companyId }, select: { id: true } });
+  if (!product) return null;
+  const rows = await prisma.productAlias.findMany({ where: { companyId, productId, confirmedAt: { not: null } }, orderBy: { createdAt: "asc" }, select: { id: true, aliasNorm: true, origin: true, confirmedAt: true, timesUsed: true } });
+  return rows.map((r) => ({ id: r.id, name: r.aliasNorm, origin: r.origin, confirmedAt: r.confirmedAt, timesUsed: r.timesUsed }));
+}
+
+/** Forget one name of a product (tenant-scoped) → true when it was there */
+export async function deleteAlias({ companyId, productId, aliasId }) {
+  const done = await prisma.productAlias.deleteMany({ where: { id: aliasId, productId, companyId } });
+  return done.count > 0;
+}

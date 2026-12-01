@@ -13,7 +13,7 @@ import {
   updateFromSourceCtrl,
 } from "../controllers/productController.js";
 import { verifyLabel } from "../controllers/labelController.js";
-import { searchProductsCtrl, rememberAliasCtrl } from "../controllers/productSearchController.js";
+import { searchProductsCtrl, rememberAliasCtrl, listAliasesCtrl, deleteAliasCtrl } from "../controllers/productSearchController.js";
 import { uploadCatalog } from "../controllers/catalogController.js";
 import { validate } from "../middleware/validateMiddleware.js";
 import { restrictToPermission } from "../middleware/authMiddleware.js";
@@ -42,6 +42,8 @@ router.get("/products", restrictToPermission("read_products"), getAllProducts);
 // New request page (30 Nov): the one product search (the assistant's too) and «remember this name»
 router.get("/products/search", restrictToPermission("read_products"), searchProductsCtrl);
 router.post("/products/:id/aliases", restrictToPermission("update_products"), rememberAliasCtrl);
+router.get("/products/:id/aliases", restrictToPermission("read_products"), listAliasesCtrl);
+router.delete("/products/:id/aliases/:aliasId", restrictToPermission("update_products"), deleteAliasCtrl);
 
 router.post(
   "/products/extract-ai",

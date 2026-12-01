@@ -2,7 +2,7 @@ import { z } from "zod";
 import catchAsync from "../utils/catchAsync.js";
 import AppError from "../utils/appError.js";
 import { searchProducts } from "../services/products/productSearchService.js";
-import { confirmAlias } from "../services/certificates/matching/productAliases.js";
+import { confirmAlias, listAliases, deleteAlias } from "../services/certificates/matching/productAliases.js";
 
 // New request page (30 Nov): the product search and «Remember '<q>' as a name for <product>».
 // A company user searches its own company only (a companyId it passes is ignored); a system user
@@ -36,4 +36,19 @@ export const rememberAliasCtrl = catchAsync(async (req, res) => {
   const row = await confirmAlias({ companyId, name, productId: req.params.id, userId: req.user?.id || null });
   if (!row) throw new AppError("Product not found!", 404);
   res.status(200).json({ status: "success", data: { alias: row.aliasNorm, productId: row.productId } });
+});
+
+/** GET /products/:id/aliases — the names remembered for a product (Arabic names too), to see and remove on its page */
+export const listAliasesCtrl = catchAsync(async (req, res) => {
+  const companyId = companyOf(req);
+  const aliases = await listAliases({ companyId, productId: req.params.id });
+  if (!aliases) throw new AppError("Product not found!", 404);
+  res.status(200).json({ status: "success", data: { aliases } });
+});
+
+/** DELETE /products/:id/aliases/:aliasId — forget one name of the product */
+export const deleteAliasCtrl = catchAsync(async (req, res) => {
+  const companyId = companyOf(req);
+  if (!(await deleteAlias({ companyId, productId: req.params.id, aliasId: req.params.aliasId }))) throw new AppError("Name not found!", 404);
+  res.status(200).json({ status: "success", data: { deleted: true } });
 });

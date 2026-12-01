@@ -18,7 +18,9 @@ import { splitNamePack, packKey } from "../certificates/matching/packNormalizer.
 // A product sold in several packs is several rows (OLIGOVET 1 L, OLIGOVET 100 mL): a hit is the NAME
 // (name + brand) with every pack under it, each pack its own product id.
 
-export const REASONS = ["exact", "alias", "name", "similar", "ingredient", "recent"];
+// exact = the same name with its punctuation ("H-RESPI"); nopunct = the same letters without dash / spaces ("hrespi" —
+// retest 1 Dec: it showed «Exact name»); translit = an Arabic spelling of the Latin name («اوليجوفيت» → OLIGOVET)
+export const REASONS = ["exact", "nopunct", "alias", "name", "translit", "similar", "ingredient", "recent"];
 const RANK = Object.fromEntries(REASONS.map((r, i) => [r, i]));
 const SIMILAR_MIN = 0.35; // "oligvet" ~ 0.45 against OLIGOVET; unrelated names stay under 0.3
 const MAX_LIMIT = 50;
@@ -222,7 +224,9 @@ export async function matchProductIds(companyId, q) {
   for (const r of rows) {
     const sim = Number(r.sim) || 0;
     const base = keyOf(splitNamePack(r.name).name);
-    if (r.byCode || r.byName || base === key || (nameKey && base === nameKey)) add(r.id, "exact", 1);
+    const baseF = fold(splitNamePack(r.name).name);
+    if (r.byCode || fold(r.name) === f || baseF === f || (nameKey && baseF === fold(split.name))) add(r.id, "exact", 1);
+    else if (r.byName || base === key || (nameKey && base === nameKey)) add(r.id, "nopunct", 1);
     else if (r.contains) add(r.id, "name", keyOf(r.name).startsWith(key) ? 0.95 : 0.8 + sim * 0.1);
     else if (sim >= SIMILAR_MIN) add(r.id, "similar", sim);
   }
@@ -241,6 +245,20 @@ export async function matchProductIds(companyId, q) {
       else if (sim >= SIMILAR_MIN) add(a.productId, "similar", sim * 0.95, { alias: a.alias });
     }
   }
+  // an Arabic spelling of a Latin name: the consonants compared («اوليجوفيت» → l g f t = OLIGOVET), when nothing
+  // stronger was found
+  if (ARABIC.test(q) && ![...hits.values()].some((h) => ["exact", "nopunct", "alias"].includes(h.reason))) {
+    const want = skeleton(splitNamePack(q).name);
+    if (want.length >= 3) {
+      const names = await prisma.product.findMany({ where: companyId ? { companyId } : {}, select: { id: true, name: true }, take: 3000 });
+      for (const p of names) {
+        const got = skeleton(splitNamePack(p.name).name);
+        if (!got) continue;
+        if (got === want) add(p.id, "translit", 0.9);
+        else if (want.length >= 5 && Math.abs(got.length - want.length) <= 1 && editDistance(got, want) <= 1) add(p.id, "translit", 0.75);
+      }
+    }
+  }
   // ingredients — only when the name layers left room for it
   const concepts = ingredientConcepts(q);
   if (concepts.length && f.length >= 3) {
@@ -254,6 +272,26 @@ export async function matchProductIds(companyId, q) {
     for (const r of withIngredients) if (matchesConcepts(ingredientText(r.ai), concepts)) add(r.id, "ingredient", 0.5);
   }
   return hits;
+}
+
+// ── Arabic → Latin, by consonants ────────────────────────────────────────────
+const ARABIC = /[؀-ۿ]/;
+// one class per sound both alphabets write: vowels (and و / ي / ا used as vowels) dropped, f = v = ف, k = c = q = ك ق خ,
+// g = j = ج غ, s = z = ص ز ث ش, t = ط, d = ض ذ ظ, h dropped (th, ph, sh, ch, ه ح)
+const AR_MAP = { ب: "b", پ: "b", ت: "t", ث: "s", ج: "g", ح: "", خ: "k", د: "d", ذ: "d", ر: "r", ز: "s", س: "s", ش: "s", ص: "s", ض: "d", ط: "t", ظ: "d", ع: "", غ: "g", ف: "f", ڤ: "f", ق: "k", ك: "k", ل: "l", م: "m", ن: "n", ه: "", ة: "", و: "", ي: "", ى: "", ا: "", أ: "", إ: "", آ: "", ء: "", ئ: "", ؤ: "" };
+const LATIN_MAP = { a: "", e: "", i: "", o: "", u: "", y: "", w: "", h: "", v: "f", p: "b", c: "k", q: "k", j: "g", z: "s", x: "ks" };
+/** The consonant skeleton of a name in either alphabet: "OLIGOVET" and «اوليجوفيت» → "lgft"; doubles collapse */
+export function skeleton(s) {
+  const out = [...fold(s).replace(/ph/g, "f")]
+    .map((c) => (c in AR_MAP ? AR_MAP[c] : c in LATIN_MAP ? LATIN_MAP[c] : /[a-z0-9]/.test(c) ? c : ""))
+    .join("");
+  return out.replace(/(.)\1+/g, "$1");
+}
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
 }
 
 /** The company's recent / most-used products (empty query): the lines of its last requests and invoices, then the newest */
