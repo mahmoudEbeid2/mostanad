@@ -17,6 +17,7 @@ import { COUNTRIES, countryCode, countryLabel } from "../../countries.js";
 import { assertVerbatim } from "./actions.js";
 import { id } from "./common.js";
 import { certificatesOfBatch } from "../../../certificates/generation/batchService.js";
+import { ensureDefaultTypes } from "../../../certificates/types/certificateTypeService.js";
 
 // Registering from the chat (client, 25 Nov: "afterwards I add the company, the labels and
 // everything through the chatbot"). Every one is a confirmation card; nothing happens until
@@ -37,6 +38,13 @@ const attachmentArg = z.string().uuid().describe("The id of a file attached in t
 const load = (x, ctx) => loadAttachment(x, { conversationId: ctx.conversationId, companyId: ctx.companyId });
 const norm = (s) => String(s || "").trim().toLowerCase();
 
+const productRow = z.object({
+  name: z.string().trim().min(1).max(160),
+  packaging: z.string().trim().max(120).optional(),
+  productCode: z.string().trim().max(60).optional(),
+  dosageForm: z.string().trim().max(80).optional(),
+});
+
 defineTool({
   name: "create_company",
   module: "companies",
@@ -48,8 +56,9 @@ defineTool({
   description:
     "SYSTEM USERS ONLY. Proposes adding a NEW company (a confirmation card) — when the user wants a company that list_companies doesn't have (\"ضيف شركة MAXVET\"). " +
     "Look it up first (list_companies); a close existing name is shown on the card. Its login is set later on the Companies page (reset password). " +
-    "For files of a company that doesn't exist yet, start_intake creates it with the files instead.",
-  args: z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().max(160).optional() }),
+    "For files of a company that doesn't exist yet, start_intake creates it with the files instead. " +
+    "products: the products the user named in the SAME message (\"ضيف شركة MAXVET ومنتجاتها: AMOXIVET 100mL و ...\") — names and packs only as written; ONE card makes the company and them (never a second question).",
+  args: z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().max(160).optional(), products: z.array(productRow).max(50).optional() }),
   preview: async (a) => {
     const all = await prisma.company.findMany({ where: { name: { contains: a.name.slice(0, 4), mode: "insensitive" } }, select: { name: true }, take: 10 });
     if (all.some((c) => norm(c.name) === norm(a.name))) throw new ToolError(`A company named ${a.name} already exists`, "exists");
@@ -57,15 +66,23 @@ defineTool({
       title: `Add company ${a.name}`,
       summary: `A new company "${a.name}". Its brands, products, labels and certificate templates can then be added. Its login is set on the Companies page.`,
       runLabel: "Add company",
-      details: [{ label: "Company", value: a.name }, ...(a.email ? [{ label: "Email", value: a.email }] : []), ...(all.length ? [{ label: "Similar companies already there", value: all.map((c) => c.name).join(", ") }] : [])],
+      details: [{ label: "Company", value: a.name }, ...(a.email ? [{ label: "Email", value: a.email }] : []), ...(a.products || []).map((p, i) => ({ label: i ? "" : `Products (${a.products.length})`, value: [p.name, p.packaging, p.productCode].filter(Boolean).join(" · ") })), { label: "Certificate types", value: "COA, COC, HC, FSC" }, ...(all.length ? [{ label: "Similar companies already there", value: all.map((c) => c.name).join(", ") }] : [])],
       aiCalls: null,
       missing: [],
     };
   },
-  run: async (a) => {
+  run: async (a, ctx) => {
     if (a.email && (await prisma.company.findUnique({ where: { email: a.email }, select: { id: true } }))) throw new ToolError("That email is already used by another company", "exists");
     const c = await prisma.company.create({ data: { name: a.name, email: a.email || null, username: await uniqueUsername(a.name), password: await bcrypt.hash(crypto.randomBytes(24).toString("hex"), 12) }, select: { id: true, name: true } });
-    return { companyId: c.id, name: c.name, link: "/companies", ref: { type: "company", id: c.id, name: c.name }, note: "Created. Further actions for it take companyId." };
+    await ensureDefaultTypes(c.id);
+    // the products named with it, in the same card (QA 1 Dec: the company was made, then the products asked again)
+    const made = [];
+    for (const p of a.products || []) {
+      if (made.some((m) => norm(m.name) === norm(p.name) && norm(m.packaging) === norm(p.packaging))) continue;
+      const row = await createProduct(c.id, { name: p.name, ...(p.packaging ? { packaging: p.packaging } : {}), ...(p.productCode ? { productCode: p.productCode } : {}), ...(p.dosageForm ? { dosageForm: p.dosageForm } : {}), fieldProvenance: { name: { source: "assistant", by: userIdOf(ctx) } } });
+      made.push({ id: row.id, name: row.name, packaging: p.packaging || null });
+    }
+    return { companyId: c.id, name: c.name, products: made.map(({ id, name }) => ({ id, name })), link: "/companies", ref: { type: "company", id: c.id, name: c.name }, note: "Created. Further actions for it take companyId." };
   },
 });
 
@@ -88,12 +105,6 @@ defineTool({
   },
 });
 
-const productRow = z.object({
-  name: z.string().trim().min(1).max(160),
-  packaging: z.string().trim().max(120).optional(),
-  productCode: z.string().trim().max(60).optional(),
-  dosageForm: z.string().trim().max(80).optional(),
-});
 
 defineTool({
   name: "create_products",

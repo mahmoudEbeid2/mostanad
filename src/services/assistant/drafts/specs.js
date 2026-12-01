@@ -503,7 +503,7 @@ export const SPECS = {
   },
   create_brand: { title: "Add a brand", fields: { name: [user()] }, errors: [[/brand|exists/i, "name"]] },
   // registering from the chat (client 25 Nov): each a card
-  create_company: { title: "Add a company", fields: { name: [user()], email: [user()] }, errors: [[/email/i, "email"], [/compan|exists/i, "name"]] },
+  create_company: { title: "Add a company", fields: { name: [user()], email: [user()], products: [user()] }, errors: [[/email/i, "email"], [/compan|exists/i, "name"]] },
   create_category: { title: "Add a category", fields: { name: [user()] }, errors: [[/categor|exists/i, "name"]] },
   create_products: { title: "Add products", fields: { products: [user()], brandId: [brand] }, errors: [[/brand/i, "brandId"], [/product|exist/i, "products"]] },
   add_reference_labels: { title: "Add reference labels", fields: { attachmentIds: [attachment({ many: true })], country: [country], brandId: [brand] }, errors: [[/brand/i, "brandId"], [/pdf|png|jpeg|file/i, "attachmentIds"], [/country/i, "country"]] },
