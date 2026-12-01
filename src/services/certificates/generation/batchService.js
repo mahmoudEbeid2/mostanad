@@ -15,6 +15,7 @@ import { isProtected } from "../inference/policy.js";
 import { experimentFor, watermarkHtml, audit as experimentAudit } from "../experiment/experimentMode.js";
 import { experimentFill } from "../experiment/experimentFill.js";
 import { notApplicable } from "../labResults/applicability.js";
+import { cleanSpec } from "../../harvest/productForm.js";
 import { leavesResultsEmpty, markEmptyResults, NO_RESULT, emptyResultsBlock } from "../labResults/emptyResults.js";
 import { basisShortForm } from "./basisShortForm.js";
 
@@ -280,6 +281,12 @@ function resolveValue(field, ctx, need) {
   const na = notApplicable(field, ctx.product);
   if (na) return { value: na.value, resolved: na.value, flags: [], origin: "auto", provenance: { kind: "rule", rule: NOT_APPLICABLE, basis: na.basis } };
   const r = resolveField(field, ctx);
+  // a product's stored appearance read before the column reader can hold its result and the next row
+  // ("Light brown liquid Conforms Positive to HPLC test", retest 1 Dec): the specification only
+  if (field.source?.kind === "product" && field.source.path === "appearance" && r.value) {
+    const spec = cleanSpec(r.value);
+    if (spec && spec !== r.value) Object.assign(r, { value: spec, resolved: spec });
+  }
   const out = { value: r.value, resolved: r.resolved, flags: [...(r.flags || []), ...emptyFlags(field, r.value)], origin: "auto", ...(r.via ? { provenance: { kind: "path", path: r.via, via: "synonym" } } : {}) };
   // 28 Nov: where a product value came from travels with it — a file (the source chip: file, page,
   // quote) or an estimate (the «مستنتج» chip: basis, reasoning; flag `estimated`, never blocking)

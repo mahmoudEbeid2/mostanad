@@ -442,6 +442,10 @@ export async function duplicate(id, companyId, userId) {
   if (!["draft", "final"].includes(cert.status)) throw new CertError("CERTIFICATE_NOT_READY", `This certificate is ${cert.status}`, 409);
   const v = await currentVersionRow(cert);
   const items = await prisma.certificateItem.findMany({ where: { certificateId: id } });
+  // the history names what it came from — type, product, number — never a raw id (retest 1 Dec)
+  const named = await prisma.certificate.findUnique({ where: { id }, select: { certificateType: { select: { code: true } }, product: { select: { name: true, packaging: true } } } });
+  const number = Object.values(v.values || {}).find((x) => x?.source?.kind === "docnumber" && String(x.value || "").trim())?.value;
+  const from = [named?.certificateType?.code, named?.product ? [named.product.name, named.product.packaging].filter(Boolean).join(" ") : null, number ? `No. ${number}` : cert.status === "final" ? null : "draft"].filter(Boolean).join(" · ") || "the certificate";
   return prisma.$transaction(async (tx) => {
     const copy = await tx.certificate.create({
       data: {
@@ -470,7 +474,7 @@ export async function duplicate(id, companyId, userId) {
         thumbnailFileId: v.thumbnailFileId,
         changeSource: "duplicate",
         changedByUserId: userId || null,
-        changeSummary: `duplicated from version ${v.versionNumber} of certificate ${id}`,
+        changeSummary: `duplicated from version ${v.versionNumber} of ${from}`,
       },
     });
     return { certificateId: copy.id, duplicatedFrom: id };

@@ -9,6 +9,9 @@ const ORAL_ROUTE = /\boral|drinking\s+water|in\s+(?:the\s+)?feed|per\s+os|mouth|
 const ORAL_FORM = /powder|granul|premix|tablet|bol(?:us|i)|paste|pellet|crumble|mash|lick|block/i;
 const SUPPLEMENT = /supplement|vitamin|feed|additive|herbal|mineral|probiotic|nutrition/i;
 
+/** A COA row's specification place (spec_<test>, "<test> specification") — never the test's name cell */
+export const isSpecField = (f) => !!f && !f.isLabResult && !f.groupKey && (/^spec_/i.test(String(f.key || "")) || /\b(specifications?|spec\.?|limits?)\s*$/i.test(String(f.label || "")));
+
 /** The product's route as its data says → "injectable" | "oral" | null (not settled) */
 export function routeOf(product = {}) {
   const what = [product.productType, product.productForm, product.category?.name, product.dosageForm, product.physicalForm, product.routeOfAdmin].filter(Boolean).join(" ");
@@ -21,8 +24,10 @@ export function routeOf(product = {}) {
 
 /** A lab-result field this product has no such test for → { value: "N/A", basis } | null */
 export function notApplicable(field, product) {
-  if (!field?.isLabResult || !PARENTERAL_TESTS.test(`${field.key || ""} ${field.label || ""}`)) return null;
+  // the test's SPECIFICATION cell too: an oral product never prints an injectable's "Sterile" / "Non-pyrogenic"
+  // (retest 1 Dec: ADD-E120 showed spec "Sterile" beside result "N/A")
+  if (!(field?.isLabResult || isSpecField(field)) || !PARENTERAL_TESTS.test(`${field.key || ""} ${field.label || ""}`)) return null;
   if (routeOf(product || {}) !== "oral") return null;
-  const test = String(field.label || field.key).replace(/\s*result\s*$/i, "").replace(/^result_/, "");
+  const test = String(field.label || field.key).replace(/\s*(result|specifications?|spec\.?|limits?)\s*$/i, "").replace(/^(result|spec)_/, "");
   return { value: "N/A", basis: `${test} is tested only on injectables; ${product?.name || "this product"} is an oral product (${[product?.physicalForm, product?.productType || product?.category?.name].filter(Boolean).join(", ")})` };
 }

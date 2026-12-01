@@ -1,6 +1,15 @@
 import { prisma } from "../../../lib/prisma.js";
 import AppError from "../../../utils/appError.js";
 import { experimentFor } from "../experiment/experimentMode.js";
+import { cleanSpec } from "../../harvest/productForm.js";
+
+// the shipment table's lot size names its unit in the header — "Lot size (L)" — when the lines share one (the workflow
+// document; retest 1 Dec: the header had no unit); lines in different units keep the unit beside each value
+export function shipmentTsv(shipment, tab) {
+  const units = [...new Set(shipment.filter((s) => s.lotNumber).map((s) => s.lotUnit || ""))];
+  const one = units.length === 1 && units[0] ? units[0] : null;
+  return tab([["Description", "Packing size", "Lot", one ? `Lot size (${one})` : "Lot size"], ...shipment.map((s) => [s.description, s.packing, s.lot, one ? s.lotNumber : s.lotSize])]);
+}
 
 // The designer's panel (client workflow §4): the product's data in the order the designer copies it
 // into Illustrator — Product Name → Packing Size → Type → Form → Composition Basis → Ingredients →
@@ -39,14 +48,15 @@ export async function designerData(productId, companyId, { requestId = null } = 
     f("compositionBasis", "Composition Basis", basis, prov.compositionBasis || prov.activeIngredients),
     f("ingredients", "Ingredients", ingredients.map((i) => i.name).join("\n") || null, prov.activeIngredients),
     f("quantities", "Quantities", ingredients.map((i) => i.quantity).join("\n") || null, prov.activeIngredients),
-    p.appearance ? f("appearance", "Appearance / Color", p.appearance, prov.appearance) : f("appearance", "Appearance / Color", clean(est.appearance), null, est.appearance ? { estimate: true, assumptions: est.assumptions || null } : {}),
+    // the appearance row only: never its result or the next row (retest 1 Dec, H-RESPI: "Light brown liquid Conforms Positive to HPLC test")
+    cleanSpec(p.appearance) ? f("appearance", "Appearance / Color", cleanSpec(p.appearance), prov.appearance) : f("appearance", "Appearance / Color", clean(est.appearance), null, est.appearance ? { estimate: true, assumptions: est.assumptions || null } : {}),
     ph ? f("ph", "pH", ph, prov.specifications) : f("ph", "pH", clean(est.ph), null, est.ph ? { estimate: true, assumptions: est.assumptions || null } : {}),
   ];
   // the shipment attachment: the request's lines of this product (description, pack, lot, lot size with its unit)
   let shipment = [];
   if (requestId) {
     const lines = await prisma.invoiceItem.findMany({ where: { invoiceId: requestId, productId: p.id, invoice: { companyId: p.companyId } }, orderBy: { lineNo: "asc" } });
-    shipment = lines.map((l) => ({ lineNo: l.lineNo, description: l.data?.name || p.name, packing: l.data?.packing || p.packaging || "", lot: l.data?.batchNo || "", lotSize: [l.data?.extra?.lotSize, l.data?.extra?.lotUnit].filter(Boolean).join(" ") }));
+    shipment = lines.map((l) => ({ lineNo: l.lineNo, description: l.data?.name || p.name, packing: l.data?.packing || p.packaging || "", lot: l.data?.batchNo || "", lotSize: [l.data?.extra?.lotSize, l.data?.extra?.lotUnit].filter(Boolean).join(" "), lotNumber: l.data?.extra?.lotSize || "", lotUnit: l.data?.extra?.lotUnit || "" }));
   }
   const tab = (rows) => rows.map((r) => r.join("\t")).join("\n");
   // PART 3: under experiment mode everything copied says it is a sample (never pasted into a real design unmarked)
@@ -61,7 +71,7 @@ export async function designerData(productId, companyId, { requestId = null } = 
       table: tab(ingredients.map((i) => [i.name, i.quantity])),
       names: ingredients.map((i) => i.name).join("\n"),
       quantities: ingredients.map((i) => i.quantity).join("\n"),
-      ...(shipment.length ? { shipment: tab([["Description", "Packing size", "Lot", "Lot size"], ...shipment.map((s) => [s.description, s.packing, s.lot, s.lotSize])]) } : {}),
+      ...(shipment.length ? { shipment: shipmentTsv(shipment, tab) } : {}),
     },
     shipment,
   };
