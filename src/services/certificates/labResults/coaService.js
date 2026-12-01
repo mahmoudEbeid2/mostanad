@@ -204,7 +204,19 @@ async function readCoa(invoice, coa, lines, generate) {
  * (status failed, the provider's message) and the others go on; all failing fails the task.
  * deps.generate replaces the model call (tests). → { coas: [{ id, status, accepted, rejected }] }
  */
-export async function runCoaJob({ invoiceId, coaIds = null }, ctx = {}, deps = {}) {
+// QA 1 Dec: 51 failed "Invoice not found" / P2025 tasks were all requests deleted while their COA job waited or ran
+// (the acceptance cleanup). A deleted request has nothing left to read: the job ends skipped, not failed.
+export async function runCoaJob(args, ctx = {}, deps = {}) {
+  try {
+    return await readCoas(args, ctx, deps);
+  } catch (err) {
+    const gone = !(await prisma.invoice.findUnique({ where: { id: args.invoiceId }, select: { id: true } }));
+    if (gone && (err.statusCode === 404 || err.code === "P2025")) return { invoiceId: args.invoiceId, coas: [], skipped: "invoice_deleted" };
+    throw err;
+  }
+}
+
+async function readCoas({ invoiceId, coaIds = null }, ctx = {}, deps = {}) {
   const generate = deps.generate || defaultGenerate;
   const invoice = await prisma.invoice.findUnique({ where: { id: invoiceId } });
   if (!invoice) throw notFound("Invoice");
