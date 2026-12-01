@@ -8,11 +8,18 @@ import { ensureDefaultTypes } from "../../src/services/certificates/types/certif
 import { runCoaJob } from "../../src/services/certificates/labResults/coaService.js";
 import { getTool } from "../../src/services/assistant/registry/index.js";
 import { specFor } from "../../src/services/assistant/drafts/specs.js";
+import { assistantSchemas, friendlyMessageError } from "../../src/validators/assistantValidator.js";
 
 const { assert, counts } = makeAssert();
 
 console.log("1 · files with no text");
 const drop = expressDrop("📎 الملفات دي", { attachments: [{ id: "a" }] });
+const body = (x) => assistantSchemas.message.body.safeParse(x);
+const FILE = "0b0b0b0b-0000-4000-8000-000000000000";
+assert("files with an empty text (or none) pass the message check", body({ text: "", attachmentIds: [FILE] }).success && body({ attachmentIds: [FILE] }).success);
+assert("an empty message with no file is refused", !body({ text: "  " }).success);
+const why = friendlyMessageError("body", body({ text: "" }).error.issues);
+assert("…in plain words, never the validator's text", !/validation|too small|expected/i.test(why) && /attach a file/.test(why), why);
 assert("files alone → Express by code", !!drop && drop.certificateTypes.length === 0 && drop.productNames.length === 0, drop);
 
 console.log("5 · Arabic replies");

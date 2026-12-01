@@ -5,8 +5,10 @@ import AppError from "../utils/appError.js";
  * Can take a single Zod schema (validates req.body) or an object containing body, query, and/or params schemas.
  * 
  * @param {object} schemas - Zod schema or object containing { body, query, params }
+ * @param {object} [opts] - { friendly(target, issues) → string|null }: a person-facing message instead of the raw
+ *   "Validation error in body: text: Too small…" (the chat shows it as it is — QA 1 Dec)
  */
-export const validate = (schemas) => (req, res, next) => {
+export const validate = (schemas, opts = {}) => (req, res, next) => {
   try {
     // 1. If schemas is a direct Zod schema (safeParse is a function)
     if (schemas && typeof schemas.safeParse === "function") {
@@ -28,6 +30,8 @@ export const validate = (schemas) => (req, res, next) => {
         if (schemas[target]) {
           const result = schemas[target].safeParse(req[target]);
           if (!result.success) {
+            const friendly = opts.friendly?.(target, result.error.issues);
+            if (friendly) return next(new AppError(friendly, 400));
             const message = result.error.issues
               .map((err) => `${err.path.join(".")}: ${err.message}`)
               .join(", ");

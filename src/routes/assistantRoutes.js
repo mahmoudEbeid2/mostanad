@@ -3,7 +3,7 @@ import multer from "multer";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from "../services/assistant/attachments.js";
 import { protect, restrictToPermission } from "../middleware/authMiddleware.js";
 import { validate } from "../middleware/validateMiddleware.js";
-import { assistantSchemas as s } from "../validators/assistantValidator.js";
+import { assistantSchemas as s, friendlyMessageError } from "../validators/assistantValidator.js";
 import * as c from "../controllers/assistantController.js";
 
 // In-app assistant (C0/C1). Conversation routes are open to every signed-in
@@ -22,7 +22,7 @@ router.post("/conversations", validate(s.create), c.createConversation);
 router.get("/conversations", c.listConversations);
 router.get("/conversations/:id", validate(s.byId), c.getConversation);
 router.delete("/conversations/:id", validate(s.byId), c.deleteConversation);
-router.post("/conversations/:id/messages", validate(s.message), c.postMessage);
+router.post("/conversations/:id/messages", validate(s.message, { friendly: friendlyMessageError }), c.postMessage);
 router.post("/conversations/:id/messages/:messageId/blocks/:blockId/more", validate(s.more), c.loadMore);
 router.post("/conversations/:id/attachments", validate(s.byId), uploadFiles.array("files", MAX_ATTACHMENTS), c.uploadAttachments);
 router.post("/conversations/:id/attachments/bind", validate(s.byId), c.bindAttachments);
