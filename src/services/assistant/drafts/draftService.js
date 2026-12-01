@@ -493,10 +493,9 @@ export async function openDraftsNote(actor, conversationId) {
 export async function submitDraftFields(actor, draftId, values, env = {}) {
   const row = await expireIfStale(await loadOwnDraft(actor, draftId), actor);
   if (!OPEN.includes(row.status)) throw new AppError(`This draft is ${row.status}.`, 409);
-  const conv = await prisma.assistantConversation.findUnique({ where: { id: row.conversationId }, select: { companyId: true } });
-  const companyExists = async (id) => UUID.test(String(id)) && !!(await prisma.company.findUnique({ where: { id }, select: { id: true } }));
-  const lastMessage = Array.isArray(row.messageIds) ? row.messageIds.at(-1) : null;
-  return step(row, specFor(row.tool), { values: { ...values }, by: "user" }, { actor, scope: { companyId: conv?.companyId ?? null }, conversationId: row.conversationId, companyExists, messageId: lastMessage, userTexts: [], ...env });
+  // the person's messages, not []: a card resumed with Continue (the company picked) checks the line against
+  // the message that started it, not against the button press (retest 1 Dec: "text must be the user's own line")
+  return step(row, specFor(row.tool), { values: { ...values }, by: "user" }, await uiEnv(actor, row, env));
 }
 
 const uiEnv = async (actor, row, env = {}) => {

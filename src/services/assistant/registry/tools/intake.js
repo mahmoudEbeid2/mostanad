@@ -168,7 +168,16 @@ defineTool({
 // ("ADDHEPA باتش MADADD2610001 إنتاج 01/10/2026 — pH 6.4 assay 99%"). The line must be the person's own,
 // word for word (it is checked against their messages), and code parses it — the model never supplies
 // a value. The card shows which value goes where before anything is written.
-async function conversationDrafts(ctx, requestId = null) {
+async function conversationDrafts(ctx, requestId = null, certificateId = null) {
+  // retest 1 Dec: opened from a certificate (✦ on COA ADD-E120) → that certificate, never "which request / company?"
+  // (a certificate id passed as the request id is that certificate too)
+  const certId = certificateId || (ctx.page?.entityType === "certificate" ? ctx.page.entityId : null) || (requestId && (await prisma.certificate.findUnique({ where: { id: requestId }, select: { id: true } }))?.id) || null;
+  if (certId) {
+    const c = await prisma.certificate.findUnique({ where: { id: certId }, select: { id: true, companyId: true, status: true } });
+    if (!c || (ctx.companyId && c.companyId !== ctx.companyId)) throw new ToolError("Certificate not found!", "not_found");
+    if (c.status === "final") throw new ToolError("This certificate is final: a change needs a new revision (Change after approval on its page).", "final");
+    return [{ id: c.id, companyId: c.companyId }];
+  }
   const drops = await prisma.intakeBatch.findMany({ where: { conversationId: ctx.conversationId, ownerType: ctx.actor.kind === "company" ? "company" : "user", ownerId: ctx.actor.id }, orderBy: { createdAt: "desc" }, take: 10, select: { express: true } });
   const ids = new Set(drops.flatMap((d) => (d.express?.certificates || []).map((c) => c.id)));
   // the conversation's certificate request(s): a direct invoice whose header names this conversation
@@ -178,18 +187,67 @@ async function conversationDrafts(ctx, requestId = null) {
   return certs;
 }
 
+// the missing places of the certificates, split as the certificate page shows them: lab results / batch data
+const BATCH_ROLES = { batchNo: "Batch number", batchSize: "Batch size", productionDate: "Manufacturing date", expiryDate: "Expiry date" };
+function missingSplit(missing) {
+  const lab = new Set();
+  const batch = new Set();
+  const other = new Set();
+  for (const m of missing) for (const i of [...m.items, ...(m.empty || [])]) {
+    if (i.role === "result") lab.add(i.test || i.name || i.label);
+    else if (BATCH_ROLES[i.role]) batch.add(BATCH_ROLES[i.role]);
+    else if (i.role !== "consignee") other.add(i.label);
+  }
+  return { batch: [...batch], lab: [...lab], other: [...other] };
+}
+const missingList = (missing) => {
+  const s = missingSplit(missing);
+  return [s.batch.length ? `batch data: ${s.batch.join(", ")}` : "", s.lab.length ? `lab results: ${s.lab.join(", ")}` : "", s.other.length ? `other: ${s.other.join(", ")}` : ""].filter(Boolean).join("; ") || "nothing";
+};
+const EXAMPLE = { "Batch number": "batch TEST-B2", "Batch size": "size 500 L", "Manufacturing date": "mfg 10/2026", "Expiry date": "exp 10/2028" };
+const exampleLine = (missing) => {
+  const s = missingSplit(missing);
+  return [...s.batch.map((b) => EXAMPLE[b]), ...s.lab.map((t) => `${String(t).split(/\s*[/(]\s*/)[0]} …`)].join(", ") || "batch TEST-B2, size 500 L, mfg 10/2026, exp 10/2028, pH 7.0, assay 101%";
+};
+// the person's line, compared with their messages ignoring spacing (the model may join or split spaces)
+const fold = (s) => String(s || "").normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+const saidLine = (text, userTexts) => (userTexts || []).some((t) => fold(t).includes(fold(text)));
+
+defineTool({
+  name: "certificate_missing_values",
+  module: "files",
+  core: true,
+  risk: "read",
+  permissions: ["read_certificates"],
+  label: "Reading what is missing",
+  description:
+    "What a certificate still needs from the person, split into lab results and batch data (batch number, size, manufacturing / expiry date), with a one-line example of how to send them. " +
+    "Use it when the user asks to fill a certificate's missing values without giving the values (\"fill the missing results\", \"كمّل النتايج\"). certificateId: omit on a certificate's page (the page gives it). " +
+    "Answer with the list and the example, and ask for the values in one line — never fill them yourself.",
+  args: z.object({ certificateId: z.string().uuid().optional(), requestId: z.string().uuid().optional() }),
+  run: async (a, ctx) => {
+    const { missingFor } = await import("../../../certificates/generation/batchAnswer.js");
+    const certs = await conversationDrafts(ctx, a.requestId || null, a.certificateId || null);
+    if (!certs.length) throw new ToolError("There are no certificate drafts here to fill.", "no_drafts");
+    const missing = await missingFor(certs.map((c) => c.id));
+    const split = missingSplit(missing);
+    const certificates = missing.map((m) => ({ certificateId: m.certificateId, code: m.code, product: m.product, items: [...m.items, ...(m.empty || [])].filter((i) => i.role !== "consignee").map((i) => (i.role === "result" ? i.test || i.name : BATCH_ROLES[i.role] || i.label)) }));
+    return { count: split.batch.length + split.lab.length + split.other.length, batchData: split.batch, labResults: split.lab, other: split.other, certificates, example: exampleLine(missing), note: "Show these items and the example; the user answers in one line and fill_missing_batch_values writes it exactly as typed." };
+  },
+});
+
 async function planAnswer(a, ctx) {
   if (!ctx.conversationId) throw new ToolError("No conversation", "no_conversation");
-  const said = (ctx.userTexts || []).some((t) => String(t).includes(a.text.trim()));
+  const said = saidLine(a.text, ctx.userTexts);
   if (!said) throw new ToolError("text must be the user's own line, copied exactly from their message — batch facts and lab results are only written as the user typed them.", "protected_value");
   const { missingFor, parseBatchLine, applyAnswer } = await import("../../../certificates/generation/batchAnswer.js");
-  const certs = await conversationDrafts(ctx, a.requestId || null);
+  const certs = await conversationDrafts(ctx, a.requestId || null, a.certificateId || null);
   if (!certs.length) throw new ToolError("There are no certificate drafts from this conversation to fill yet.", "no_drafts");
   const missing = await missingFor(certs.map((c) => c.id));
   const products = [...new Set(missing.map((m) => m.product).filter((p) => p && p !== "—"))];
   const tests = [...new Set(missing.flatMap((m) => [...m.items, ...(m.empty || [])].filter((i) => i.role === "result").map((i) => i.test)))];
   const answers = parseBatchLine(a.text, { products, tests });
-  if (!answers.length) throw new ToolError("Nothing in that line reads as a batch number, a date, a batch size or a test result. Ask the user to write it like: ADDHEPA باتش MADADD2610001 إنتاج 01/10/2026 — pH 6.4 assay 99%", "nothing_parsed");
+  if (!answers.length) throw new ToolError(`Nothing in that line reads as a batch number, a date, a batch size or a test result. Still missing: ${missingList(missing)}. Ask the user to send them in one line, like: ${exampleLine(missing)}`, "nothing_parsed");
   const byCompany = new Map();
   for (const c of certs) byCompany.set(c.companyId, [...(byCompany.get(c.companyId) || []), c.id]);
   const plan = [];
@@ -207,8 +265,10 @@ defineTool({
   description:
     "The user answered the drafts' missing batch data / lab results in a line (\"ADDHEPA باتش MADADD2610001 إنتاج 01/10/2026 حجم 1200 KG — pH 6.4 assay 99%\", several products separated by ; or new lines). " +
     "text: that line EXACTLY as the user wrote it (copy it, never rewrite or add values). The line is parsed by code into batch number, production / expiry date (day/month/year), batch size and test results; " +
-    "an expiry not given is computed from the production date and the product's validity. Shows a card with what goes where; the drafts of THIS conversation get a new version. requestId: the certificate request, when there is one.",
-  args: z.object({ text: z.string().trim().min(3).max(2000), requestId: z.string().uuid().optional() }),
+    "an expiry not given is computed from the production date and the product's validity. Shows a card with what goes where; the drafts of THIS conversation get a new version. requestId: the certificate request, when there is one. " +
+    "On a certificate's page (page: certificate <id>) it fills THAT certificate — never ask for the company or a request id there; certificateId may be omitted (the page gives it). " +
+    "If the user asks to fill but gave no values, call certificate_missing_values instead and show its list and example.",
+  args: z.object({ text: z.string().trim().min(3).max(2000), requestId: z.string().uuid().optional(), certificateId: z.string().uuid().optional() }),
   preview: async (a, ctx) => {
     const { plan } = await planAnswer(a, ctx);
     const doing = plan.filter((p) => p.filled.length);
@@ -217,7 +277,8 @@ defineTool({
       title: `Fill ${doing.length} certificate${doing.length === 1 ? "" : "s"}`,
       summary: "The values you wrote go into the drafts (a new version of each). Nothing else changes.",
       runLabel: "Fill",
-      details: doing.map((p) => ({ label: p.product || "Certificate", value: Object.values(p.changes || {}).join(" · ") + (p.computed?.length ? " (expiry from the validity)" : "") })),
+      // one row per value: field → value exactly as it will be written (retest 1 Dec: "a card listing field → value")
+      details: doing.flatMap((p) => Object.values(p.changes || {}).map((value, i) => ({ label: `${doing.length > 1 && p.product ? `${p.product} · ` : ""}${p.filled[i] || "Value"}`, value: String(value) + (p.computed?.length && /expir/i.test(p.filled[i] || "") ? " (expiry from the validity)" : "") }))),
       // a result outside its specification: shown in red before anything is written (finalize then needs a comment)
       warnings: doing.flatMap((p) => (p.warnings || []).map((w) => `${p.product ? `${p.product}: ` : ""}${w.label} = ${w.value} — برّا المواصفة (${w.spec}). الشهادة مش هتتعتمد غير بتعليق يشرح السبب.`)),
       aiCalls: "No AI call",
@@ -240,7 +301,7 @@ defineTool({
 // design's sample consignee is never printed.
 async function planConsignee(a, ctx) {
   if (!ctx.conversationId) throw new ToolError("No conversation", "no_conversation");
-  const said = (ctx.userTexts || []).some((t) => String(t).includes(a.text.trim()));
+  const said = saidLine(a.text, ctx.userTexts);
   if (!said) throw new ToolError("text must be the user's own line, copied exactly from their message — the consignee is only written as the user typed it.", "protected_value");
   const { parseConsigneeLine, applyConsignee } = await import("../../../certificates/generation/batchAnswer.js");
   const consignee = parseConsigneeLine(a.text);

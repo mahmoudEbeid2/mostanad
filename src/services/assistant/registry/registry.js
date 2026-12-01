@@ -158,6 +158,9 @@ export async function runTool(name, rawArgs, ctx) {
         if (err.code !== "company_required") throw err; // "All companies": the draft asks which company
       }
       delete args.companyId;
+      // opened from a certificate's page: a change that takes a certificate is about that one (retest 1 Dec) —
+      // kept in the args, so the card runs on it after a Continue or a Run (which carry no page)
+      if ("certificateId" in (tool.args.shape || {}) && args.certificateId === undefined && ctx.page?.entityType === "certificate" && ctx.page.entityId) args.certificateId = ctx.page.entityId;
       const session = await sessionOf(ctx);
       if (!session) throw new ToolError(`${name} changes data and needs your confirmation, which isn't available here.`, "no_confirmation");
       const view = await withTimeout(session.open({ tool: name, values: args, companyId }), TOOL_TIMEOUT_MS, name);

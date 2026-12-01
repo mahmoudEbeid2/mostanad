@@ -111,6 +111,13 @@ async function dropCompany(conversationId) {
   return ids.length === 1 ? ids[0] : null;
 }
 
+// the company of the record the chat was opened from (✦ on a certificate, a request, a product)
+const PAGE_COMPANY = { certificate: (id) => prisma.certificate.findUnique({ where: { id }, select: { companyId: true } }), invoice: (id) => prisma.invoice.findUnique({ where: { id }, select: { companyId: true } }), product: (id) => prisma.product.findUnique({ where: { id }, select: { companyId: true } }), template: (id) => prisma.certificateTemplate.findUnique({ where: { id }, select: { companyId: true } }) };
+async function pageCompany(pg) {
+  const find = pg?.entityId && PAGE_COMPANY[pg.entityType];
+  return find ? ((await find(pg.entityId).catch(() => null))?.companyId ?? null) : null;
+}
+
 const conversationView = async (c) => ({ id: c.id, title: c.title, companyId: c.companyId, companyName: await companyName(c.companyId), createdAt: c.createdAt, updatedAt: c.updatedAt });
 
 export async function createConversation(actor, { companyId } = {}) {
@@ -225,6 +232,9 @@ export async function sendMessage(actor, conversationId, { text, page, companyId
   if (!scope && actor.kind === "user" && !(Array.isArray(attachmentIds) && attachmentIds.length)) scope = await dropCompany(conversationId);
   const scopeKey = scopeKeyOf(actor);
   const pg = pageOf(page);
+  // opened from an ADDVET certificate / request / product in "All companies": the chat works in ADDVET (retest 1 Dec:
+  // ✦ on COA ADD-E120 asked "which company?"); the conversation's company changes with it, and the UI's picker follows
+  if (!scope && actor.kind === "user") scope = await pageCompany(pg);
   // files sent with this message: this conversation's, in this message's company
   const files = attachmentIds.length ? await prisma.assistantAttachment.findMany({ where: { id: { in: attachmentIds.filter((x) => UUID.test(String(x))) }, conversationId } }) : [];
   if (files.length !== new Set(attachmentIds).size) throw new AppError("Attachment not found!", 404);

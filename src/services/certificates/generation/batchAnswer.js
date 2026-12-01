@@ -201,10 +201,23 @@ const RE = {
   batchNo: /(?:باتش|التشغيلة|تشغيلة|لوط|batch\s*(?:no\.?|number|#)?|lot\s*(?:no\.?|#)?)\s*[:#]?\s*(?!size\b)([A-Za-z0-9][A-Za-z0-9\-\/]{2,})/i,
   productionDate: new RegExp(String.raw`(?:الإنتاج|الانتاج|إنتاج|انتاج|production(?:\s*date)?|prod\.?|mfg\.?|mfd\.?|manufactur\w*(?:\s*date)?)\s*[:]?\s*` + DATE, "i"),
   expiryDate: new RegExp(String.raw`(?:الانتهاء|انتهاء|صلاحية|الصلاحية|expiry(?:\s*date)?|exp\.?)\s*[:]?\s*` + DATE, "i"),
-  batchSize: /(?:حجم(?:\s*التشغيلة)?|batch\s*size|lot\s*size)\s*[:]?\s*([\d.,]+\s*(?:kg|KG|Kg|g|L|l|lt|liters?|litres?|لتر|كجم|كيلو|ton|طن|units?|vials?|bottles?)?)/i,
+  batchSize: /(?:حجم(?:\s*التشغيلة)?|batch\s*size|lot\s*size|(?<![a-z])size)\s*[:]?\s*([\d.,]+\s*(?:kg|KG|Kg|g|L|l|lt|liters?|litres?|لتر|كجم|كيلو|ton|طن|units?|vials?|bottles?)?)/i,
 };
 const RESULT_VALUE = String.raw`(-?\d+(?:[.,]\d+)?\s*(?:%|ppm|mg\/?\w*|IU\/?\w*|cfu\/?\w*)?|conforms?|complies|positive|negative|pass(?:es)?|sterile|non[- ]?pyrogenic|absent|مطابق(?:ة)?|سلبي|إيجابي|N\/A|n\.a\.|not\s+applicable|لا\s+ينطبق)`;
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A test's name and its short forms, longest first: "Appearance / colour" → [it, "Appearance", "colour"]; "Assay (Vit E)" → [it, "Assay"] */
+export function testAliases(t) {
+  const name = String(t || "").trim();
+  const out = new Set([name]);
+  const head = name.split(/\s*[/(،,]\s*/)[0].trim();
+  if (head.length >= 2) out.add(head);
+  for (const part of name.split(/\s*\/\s*/)) if (part.trim().length >= 2 && !/[()]/.test(part)) out.add(part.trim());
+  // "Identification test" → identification, "pH value" → pH
+  const first = head.split(/\s+/)[0];
+  if (/^(appearance|identification|identity|assay|ph|sterility|pyrogens?|endotoxins?|moisture|density|colou?r|odou?r|solubility|clarity)$/i.test(first || "")) out.add(first);
+  return [...out].filter(Boolean).sort((a, b) => b.length - a.length);
+}
 
 const MONTHS_EN = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -248,8 +261,14 @@ export function parseBatchLine(text, { products = [], tests = [] } = {}) {
       if (m) a[k] = m[1].trim();
     }
     for (const t of new Set(tests)) {
-      const m = rest.match(new RegExp(`(?:^|[\\s—\\-–,،:(])${escapeRe(t)}\\s*[:=]?\\s*${RESULT_VALUE}`, "i"));
-      if (m) a.results[normTest(t)] = m[1].trim();
+      // the test's name or a short form of it ("Appearance / colour" → appearance, "Assay (Vit E)" → assay)
+      for (const name of testAliases(t)) {
+        const m = rest.match(new RegExp(`(?:^|[\\s—\\-–,،:(])${escapeRe(name)}\\s*[:=]?\\s*${RESULT_VALUE}(?=$|[\\s,،;؛)—–])`, "i"));
+        if (m) {
+          a.results[normTest(t)] = m[1].trim();
+          break;
+        }
+      }
     }
     if (a.batchNo || a.productionDate || a.expiryDate || a.batchSize || Object.keys(a.results).length) out.push(a);
   }
@@ -296,7 +315,11 @@ async function changesFor(cert, answer, values) {
     else if (role === "expiryDate") raw = expIso;
     else if (role === "result") raw = answer.results?.[normTest(test)] ?? null;
     if (!raw) continue;
-    const printed = role === "productionDate" || role === "expiryDate" ? applyFormat(raw, f.format || { date: "DD/MM/YYYY" }).value : raw;
+    // a date typed without a day ("10/2026") is printed as typed where the format would add one (retest 1 Dec: values exactly as typed)
+    const typed = role === "productionDate" ? answer.productionDate : role === "expiryDate" && !computed.includes("expiryDate") ? answer.expiryDate : null;
+    const fmt = f.format || { date: "DD/MM/YYYY" };
+    const noDay = typed && !/^\d{4}-\d{2}-\d{2}$/.test(String(typed).trim()) && !/^\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}$/.test(String(typed).trim());
+    const printed = role === "productionDate" || role === "expiryDate" ? (noDay && /D/.test(String(fmt.date || "")) ? String(typed).trim() : applyFormat(raw, fmt).value) : raw;
     changes[f.key] = printed;
     roles[f.key] = role;
     filled.push(f.label);
