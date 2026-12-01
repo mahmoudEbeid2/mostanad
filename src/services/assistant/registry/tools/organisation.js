@@ -9,6 +9,7 @@ import { getAllRoles } from "../../../roleService.js";
 import { getDashboardStatsData } from "../../../dashboardService.js";
 import { costSummary, topOperations } from "../../../ai/aiCostReports.js";
 import { getTask, countEntities, COUNT_ENTITIES, COUNT_GROUPS, COUNT_PERIODS } from "../../reads.js";
+import { productsNamed, productNotCompanyNote } from "../../productNameGuard.js";
 import { prisma } from "../../../../lib/prisma.js";
 
 const COMPANY_FIELDS = ["id", "name", "username", "email", "phone", "address", "isActive", "createdAt"];
@@ -28,7 +29,13 @@ defineTool({
   run: async (a) => {
     const { page: p, limit } = pg(a);
     const { meta, companies } = await getAllCompanies({ page: String(p), limit: String(limit), sort: "name", ...(a.q ? { search: a.q } : {}) });
-    return page(companies.map((c) => ({ id: c.id, name: c.name, isActive: c.isActive, ref: ref("company", c) })), meta?.total, { page: p, limit });
+    const out = page(companies.map((c) => ({ id: c.id, name: c.name, isActive: c.isActive, ref: ref("company", c) })), meta?.total, { page: p, limit });
+    // no company of that name: is it a product? («ضيف ADDHEPA» — an ADDVET product, never a new company; QA 1 Dec)
+    if (a.q && !companies.length) {
+      const products = await productsNamed(a.q);
+      if (products.length) return { ...out, productMatches: products, note: productNotCompanyNote(a.q, products) };
+    }
+    return out;
   },
 });
 

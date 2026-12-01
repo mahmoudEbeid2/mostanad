@@ -18,6 +18,7 @@ import { assertVerbatim } from "./actions.js";
 import { id } from "./common.js";
 import { certificatesOfBatch } from "../../../certificates/generation/batchService.js";
 import { ensureDefaultTypes } from "../../../certificates/types/certificateTypeService.js";
+import { productsNamed, productNotCompanyNote } from "../../productNameGuard.js";
 
 // Registering from the chat (client, 25 Nov: "afterwards I add the company, the labels and
 // everything through the chatbot"). Every one is a confirmation card; nothing happens until
@@ -59,6 +60,11 @@ defineTool({
     "For files of a company that doesn't exist yet, start_intake creates it with the files instead. " +
     "products: the products the user named in the SAME message (\"ضيف شركة MAXVET ومنتجاتها: AMOXIVET 100mL و ...\") — names and packs only as written; ONE card makes the company and them (never a second question).",
   args: z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().max(160).optional(), products: z.array(productRow).max(50).optional() }),
+  // a name that is an existing product is never a new company (QA 1 Dec: «ضيف ADDHEPA»)
+  guard: async (a) => {
+    const products = await productsNamed(a.name);
+    if (products.length) throw new ToolError(productNotCompanyNote(a.name, products), "product_not_company");
+  },
   preview: async (a) => {
     const all = await prisma.company.findMany({ where: { name: { contains: a.name.slice(0, 4), mode: "insensitive" } }, select: { name: true }, take: 10 });
     if (all.some((c) => norm(c.name) === norm(a.name))) throw new ToolError(`A company named ${a.name} already exists`, "exists");
