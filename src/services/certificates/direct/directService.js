@@ -14,6 +14,7 @@ import { readinessMap } from "../templates/readinessService.js";
 
 export const BATCH_FACTS = ["batchNo", "productionDate", "expiryDate", "quantity", "unit", "packing"];
 
+const consignee = (c) => Object.fromEntries(["customerName", "customerAddress", "customerCountry", "customerPhone"].map((k) => [k, clean(c?.[k])]).filter(([, v]) => v));
 const clean = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim());
 
 async function loadRefs(companyId, { productId, certificateTypeId }) {
@@ -93,7 +94,7 @@ export async function generateForProduct({ companyId, userId = null, productId, 
  * products: [{ productId, batch? }]. dryRun → only the plan (nothing saved).
  * → { invoiceId?, batchId?, taskId?, planned: [{ type, products, scope }], missing: [{ product, type }] }
  */
-export async function generateForProducts({ companyId, userId = null, products = [], certificateTypeIds = [], country = null, dryRun = false, express = null }) {
+export async function generateForProducts({ companyId, userId = null, products = [], certificateTypeIds = [], country = null, customer = null, dryRun = false, express = null }) {
   if (!products.length) throw new CertError("PRODUCTS_REQUIRED", "Choose at least one product", 400);
   if (products.length > 100) throw new CertError("TOO_MANY_PRODUCTS", "At most 100 products at once", 400);
   if (!certificateTypeIds.length) throw new CertError("TYPES_REQUIRED", "Choose at least one certificate type", 400);
@@ -136,7 +137,8 @@ export async function generateForProducts({ companyId, userId = null, products =
       brandId,
       country: clean(country)?.toUpperCase().slice(0, 2) || null,
       certificateTypeIds: types.map((t) => t.id),
-      header: { invoiceNumber: null, invoiceDate: { iso: today, raw: today }, direct: true, ...(express ? { express } : {}) },
+      // the customer the person named (the chat's «العميل TEST Buyer في عمان»): the HC / FSC consignee
+      header: { invoiceNumber: null, invoiceDate: { iso: today, raw: today }, direct: true, ...consignee(customer), ...(express ? { express } : {}) },
       headerExtracted: {},
       reviewedAt: new Date(),
       reviewedByUserId: userId,

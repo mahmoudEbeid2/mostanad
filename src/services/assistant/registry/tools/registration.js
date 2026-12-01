@@ -13,7 +13,7 @@ import { KNOWN_TYPES } from "../../../certificates/templates/fromFiles.js";
 import { queueReferenceLabel, uploadedOn } from "../../../label/labelUploads.js";
 import { queueRegulatoryDocument } from "../../../label/regulatory/regulatoryUploads.js";
 import { generateForProducts, BATCH_FACTS } from "../../../certificates/direct/directService.js";
-import { countryCode, countryLabel } from "../../countries.js";
+import { COUNTRIES, countryCode, countryLabel } from "../../countries.js";
 import { assertVerbatim } from "./actions.js";
 import { id } from "./common.js";
 import { certificatesOfBatch } from "../../../certificates/generation/batchService.js";
@@ -24,6 +24,13 @@ import { certificatesOfBatch } from "../../../certificates/generation/batchServi
 // user works inside its own company. Approving rules, finalizing certificates, deleting,
 // users and roles stay out of the chat (their pages do them).
 
+// the request's consignee: the customer the person named, and the destination as its country (HC "Consignee country")
+const customerOf = (a) => {
+  const code = a.country ? countryCode(a.country) : null;
+  const country = code ? COUNTRIES.find((c) => c[0] === code)?.[2] || a.country : a.country || null;
+  const out = { customerName: a.customerName, customerAddress: a.customerAddress, customerPhone: a.customerPhone, customerCountry: country };
+  return Object.values(out).some(Boolean) ? out : null;
+};
 const userIdOf = (ctx) => (ctx.actor.kind === "user" ? ctx.actor.id : null);
 const companyName = async (cid) => (await prisma.company.findUnique({ where: { id: cid }, select: { name: true } }))?.name || cid;
 const attachmentArg = z.string().uuid().describe("The id of a file attached in this conversation (shown in the user's message as [attached: …])");
@@ -229,12 +236,16 @@ defineTool({
   description:
     "Proposes certificate DRAFTS for SEVERAL products at once, with NO invoice (\"طلّعلي COA وFSC للمنتجات دي\"). productIds (search_products), certificateTypeIds (list_certificate_types). " +
     "One run: a per-product template makes one certificate per product; a per-invoice template one certificate listing them all. The card shows what will be made and which product has no template. " +
-    "Batch facts (batches: batchNo, productionDate, expiryDate per product) only as the user typed them — never invented; missing ones stay flagged blanks on the drafts. Drafts are never final in the chat.",
+    "Batch facts (batches: batchNo, productionDate, expiryDate per product) only as the user typed them — never invented; missing ones stay flagged blanks on the drafts. Drafts are never final in the chat. " +
+    "customerName / customerAddress / customerPhone: the customer (consignee) the user named («العميل TEST Buyer في عمان» → customerName \"TEST Buyer\", country Oman) — as they wrote it; the HC / FSC print it.",
   args: z.object({
     productIds: z.array(z.string().uuid()).min(1).max(50),
     certificateTypeIds: z.array(z.string().uuid()).min(1).max(10),
     batches: z.array(z.object({ productId: z.string().uuid(), batchNo: z.string().max(80).optional(), productionDate: z.string().max(40).optional(), expiryDate: z.string().max(40).optional() })).max(50).optional(),
     country: z.string().max(60).optional(),
+    customerName: z.string().trim().min(2).max(120).optional(),
+    customerAddress: z.string().trim().min(2).max(300).optional(),
+    customerPhone: z.string().trim().min(3).max(60).optional(),
   }),
   preview: async (a, ctx) => {
     for (const b of a.batches || []) for (const k of ["batchNo", "productionDate", "expiryDate"]) if (b[k]) assertVerbatim(k, b[k], ctx);
@@ -256,6 +267,8 @@ defineTool({
         ...plan.planned.map((e, i) => ({ label: i ? "" : "Will be made", value: `${e.type} — ${e.products.join(", ")}` })),
         ...(plan.missing.length ? [{ label: "No template (not made)", value: plan.missing.map((m) => `${m.type} for ${m.product}`).join(", ") }] : []),
         ...(given.length ? [{ label: "Batch facts (as you typed)", value: given.join("; ") }] : []),
+        ...(a.customerName ? [{ label: "Customer (consignee)", value: [a.customerName, a.customerAddress, a.customerPhone].filter(Boolean).join(" — ") }] : []),
+        ...(a.country ? [{ label: "Destination", value: countryLabel(countryCode(a.country) || a.country) }] : []),
         { label: "Invoice", value: "none" },
       ],
       aiCalls: null,
@@ -267,7 +280,7 @@ defineTool({
       const b = (a.batches || []).find((x) => x.productId === productId) || {};
       return { productId, batch: { batchNo: b.batchNo, productionDate: b.productionDate, expiryDate: b.expiryDate } };
     });
-    const out = await generateForProducts({ companyId: ctx.companyId, userId: userIdOf(ctx), products, certificateTypeIds: a.certificateTypeIds, country: a.country || null });
+    const out = await generateForProducts({ companyId: ctx.companyId, userId: userIdOf(ctx), products, certificateTypeIds: a.certificateTypeIds, country: a.country || null, customer: customerOf(a) });
     return { invoiceId: out.invoiceId, batchId: out.batchId, taskId: out.taskId, planned: out.planned, missing: out.missing, ...(await certificatesOfBatch(out.batchId)), note: "Drafts being made. They are shown on the card with their PDF and an open button; each is approved on its page. Never write a link yourself." };
   },
 });

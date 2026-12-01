@@ -9,6 +9,7 @@ import { SIZE_PRESETS } from "../../label/layout/layoutSpec.js";
 import { COPYABLE_FIELDS, COPY_FIELD_GROUPS } from "../../productCopyService.js";
 import { bilingual } from "../i18n.js";
 import { countryCode, countryIn, countryLabel, countryOptions } from "../countries.js";
+import { customerIn } from "../customerLine.js";
 
 // Operation specs (drafts): for every write tool, what each argument is and how it can be
 // filled, and what must be true before the operation can run.
@@ -397,6 +398,19 @@ const SIZE_FIELDS = { preset: [sizeField("preset")], widthMm: [sizeField("widthM
  * A country: the person's own words ("مصر", "البلد مصر", "Egypt") stored as its code (EG); the form
  * offers the known countries as a choice. Never a country nobody named.
  */
+/** The customer the person named in their message («العميل TEST Buyer في عمان»), shown on the card to change */
+const customerSaid = {
+  kind: "context",
+  source: "message",
+  resolve: async (d) => {
+    for (const t of [...(d.ctx.userTexts || [])].reverse()) {
+      const name = customerIn(t);
+      if (name) return { value: name, display: name, evidence: "the customer in your message" };
+    }
+    return null;
+  },
+};
+
 const country = {
   kind: "context",
   source: "message",
@@ -497,7 +511,7 @@ export const SPECS = {
   add_regulatory_rules: { title: "Read a regulation's rules", fields: { attachmentId: [attachment({ pdfOnly: true })], country: [country], title: [user()] }, errors: [[/pdf|file/i, "attachmentId"], [/country/i, "country"]] },
   generate_certificates_for_products: {
     title: "Make certificates for several products (no invoice)",
-    fields: { productIds: [productsMany], certificateTypeIds: [certificateTypes], batches: [batchesOf], country: [country] },
+    fields: { productIds: [productsMany], certificateTypeIds: [certificateTypes], batches: [batchesOf], country: [country], customerName: [customerSaid, user()], customerAddress: [user()], customerPhone: [user()] },
     errors: [[/template/i, "certificateTypeIds"], [/batch|lab|isn't in your messages/i, "batches"], [/product/i, "productIds"], [/type/i, "certificateTypeIds"]],
   },
   use_files_as_templates: {
@@ -508,8 +522,8 @@ export const SPECS = {
   // the person's one-line answer to the drafts' missing message: the line itself, as they typed it
   fill_missing_batch_values: {
     title: "Fill the drafts' batch data",
-    fields: { text: [user()], requestId: [user()] },
-    errors: [[/request/i, "requestId"], [/product|value|missing|draft|line/i, "text"]],
+    fields: { text: [user()], requestId: [user()], certificateId: [page("certificate"), user()] },
+    errors: [[/request/i, "requestId"], [/certificate not found|final/i, "certificateId"], [/product|value|missing|draft|line/i, "text"]],
   },
   set_shipment_consignee: {
     title: "Set the shipment's consignee",

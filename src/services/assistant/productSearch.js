@@ -30,8 +30,9 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
   const hits = new Map(); // productId → { score, via:Set, matchedQuery, snippet }
   const add = (productId, score, via, q, extra = {}) => {
     if (!productId) return;
-    const h = hits.get(productId) || { score: 0, via: new Set(), matchedQuery: q };
+    const h = hits.get(productId) || { score: 0, via: new Set(), matchedQuery: q, strong: new Set() };
     h.via.add(via);
+    if (STRONG.includes(via)) h.strong.add(q);
     if (score > h.score) Object.assign(h, { score, matchedQuery: q, ...extra });
     hits.set(productId, h);
   };
@@ -52,7 +53,8 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
     // (punctuation-insensitive), confirmed aliases (Arabic too), name prefix / contains, similar spelling, ingredients
     const found = await matchProductIds(companyId, q);
     for (const [id, h] of found) {
-      if (h.reason === "exact") add(id, 1, "exact_name", q);
+      if (h.reason === "exact" || h.reason === "nopunct") add(id, 1, "exact_name", q);
+      else if (h.reason === "translit") add(id, Math.round(0.88 * h.score * 1000) / 1000, "arabic_spelling", q);
       else if (h.reason === "alias") add(id, 0.95, "alias", q);
       else if (h.reason === "name") add(id, Math.round(Math.min(0.9, h.score) * 1000) / 1000, "name_words", q);
       else if (h.reason === "similar") add(id, Math.round(0.85 * h.score * 1000) / 1000, "name", q);
@@ -69,6 +71,23 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
     }
   }
   if (!companyId) notes.push("Catalogue text was not searched: it needs one company.");
+
+  // a pack named in one spelling ("OLIGOVET 100mL") decides the pack even when another spelling had none
+  // ("OLIGOVET"): the other packs of that name are not exact (retest 1 Dec: "2 exact matches — choose one", then a loop)
+  const packed = [...hits].filter(([, h]) => h.via.has("name_pack")).map(([id]) => id);
+  if (packed.length) {
+    const rows = await prisma.product.findMany({ where: { id: { in: [...hits.keys()] }, ...companyWhere(companyId) }, select: { id: true, name: true, companyId: true } });
+    const base = (r) => `${r.companyId}|${keyOf(splitNamePack(r.name).name)}`;
+    const named = new Set(rows.filter((r) => packed.includes(r.id)).map(base));
+    for (const r of rows) {
+      const h = hits.get(r.id);
+      if (!h || h.via.has("name_pack") || !named.has(base(r))) continue;
+      for (const v of STRONG) h.via.delete(v);
+      h.strong.clear();
+      h.via.add("other_pack");
+      h.score = Math.min(h.score, 0.7);
+    }
+  }
 
   const all = [...hits.entries()].sort((a, b) => b[1].score - a[1].score);
   const size = Math.min(Math.max(1, limit), 50);
@@ -94,6 +113,7 @@ export async function searchProductsForAssistant({ companyId = null, queries = [
         score: h.score,
         via: [...h.via],
         matchedQuery: h.matchedQuery,
+        strongFor: [...h.strong],
         ...(h.snippet ? { snippet: h.snippet, cataloguePage: h.cataloguePage } : {}),
         ref: { type: "product", id, name: p.name },
       };
@@ -141,4 +161,12 @@ export function verdictOf(results) {
 }
 
 /** Several products match exactly (the same name in two companies, a code printed twice): ask which. */
-export const severalExact = (results) => results.filter((r) => r.via.some((v) => STRONG.includes(v))).length > 1;
+// per spelling: "ADD-E120 1L" and "OLIGOVET 100mL" searched together are two products asked, not a choice (retest 1 Dec)
+export const severalExact = (results) => {
+  const strong = results.filter((r) => r.via.some((v) => STRONG.includes(v)));
+  if (strong.length < 2) return false;
+  if (!strong.every((r) => Array.isArray(r.strongFor))) return true;
+  const per = new Map();
+  for (const r of strong) for (const q of r.strongFor) per.set(q, (per.get(q) || 0) + 1);
+  return [...per.values()].some((n) => n > 1);
+};
