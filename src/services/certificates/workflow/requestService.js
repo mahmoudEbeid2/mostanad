@@ -8,6 +8,16 @@ import { readinessMap } from "../templates/readinessService.js";
 import { isLabResult } from "../inference/policy.js";
 import { NO_RESULT } from "../labResults/emptyResults.js";
 import { displayPack, packKey, samePack, splitNamePack } from "../matching/packNormalizer.js";
+import { matchProductIds, REASONS } from "../../products/productSearchService.js";
+import { COUNTRIES } from "../../assistant/countries.js";
+import { applyConsignee } from "../generation/batchAnswer.js";
+
+const STRONG_REASONS = ["exact", "nopunct", "alias"];
+
+// the destination chosen on the New request page is the consignee's country when the customer names none
+// (retest 1 Dec: Oman chosen, the HC said «Consignee country — empty»)
+const destinationName = (code) => (code ? COUNTRIES.find((c) => c[0] === String(code).toUpperCase())?.[2] || null : null);
+const withDestination = (header, code) => (header?.customerCountry || !destinationName(code) ? header : { ...header, customerCountry: destinationName(code) });
 
 // The client's request → matrix (Dossira_Certificate_Workflow_EN §1, §3, §5): a request starts
 // from an invoice, or from pasted names / a list / products picked from the catalogue. Its lines
@@ -20,7 +30,6 @@ import { displayPack, packKey, samePack, splitNamePack } from "../matching/packN
 export const DEFAULT_CODES = ["COA", "COC", "HC", "FSC"];
 export const CELL_STATUS = ["awaiting_inputs", "draft", "in_review", "awaiting_authorization", "approved", "exported"];
 const clean = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim());
-const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9؀-ۿ]+/g, "");
 
 /** "ADD-E120\nSULFARIM 100 mL" / "A, B" → [{ name }] in the order written */
 export const linesFromText = (text) =>
@@ -37,26 +46,37 @@ async function matchLine(companyId, line) {
     if (!p) throw new CertError("NOT_FOUND", "Product not found!", 404);
     return { productId: p.id, name: p.name, status: "matched", candidates: [] };
   }
-  // Phase 4: name AND pack — "OLIGOVET 1L" is never linked to OLIGOVET 100 mL; the asked pack stays on the line
+  // Phase 4: name AND pack — "OLIGOVET 1L" is never linked to OLIGOVET 100 mL; the asked pack stays on the line.
+  // The name is found by the New request page's own search (retest 1 Dec: pasted "hrespi 5L" wasn't found while the
+  // search box found H-RESPI): exact → without dash → alias → prefix → Arabic spelling → similar → ingredient.
   const split = splitNamePack(clean(line.name) || "");
   const name = split.name;
   if (!name) return { productId: null, name: "", status: "unmatched", candidates: [], pack: null };
   const pack = clean(line.packing) ? displayPack(line.packing) : split.pack;
-  const all = await prisma.product.findMany({ where: { companyId, OR: [{ name: { contains: name.split(/\s+/)[0], mode: "insensitive" } }, { productCode: { equals: name, mode: "insensitive" } }] }, select: { id: true, name: true, packaging: true, productCode: true }, take: 50 });
-  // a product whose own name carries a pack ("OLIGOVET 100mL") is the same name with that pack
-  const nameOf = (p) => splitNamePack(p.name).name;
+  const hits = await matchProductIds(companyId, name);
+  if (!hits.size) return { productId: null, name, status: "unmatched", candidates: [], pack };
+  const rows = await prisma.product.findMany({ where: { companyId, id: { in: [...hits.keys()] } }, select: { id: true, name: true, packaging: true, productCode: true } });
+  const rank = (p) => REASONS.indexOf(hits.get(p.id).reason);
+  rows.sort((a, b) => rank(a) - rank(b) || hits.get(b.id).score - hits.get(a.id).score);
   const packOf = (p) => p.packaging || splitNamePack(p.name).pack;
-  const exact = all.filter((p) => norm(nameOf(p)) === norm(name) || norm(p.productCode) === norm(name));
-  const view = (p) => ({ id: p.id, name: p.name, packaging: p.packaging, productCode: p.productCode });
-  if (pack) {
-    const byPack = exact.filter((p) => samePack(packOf(p), pack));
-    if (byPack.length === 1) return { productId: byPack[0].id, name: byPack[0].name, status: "matched", candidates: [], pack };
-    // the product exists, not in this pack: a new pack of it (one click), or another pack if that was meant
-    if (exact.length && !byPack.length) return { productId: null, name, status: "new_pack", candidates: exact.slice(0, 8).map(view), pack };
-    if (byPack.length > 1) return { productId: null, name, status: "ambiguous", candidates: byPack.slice(0, 8).map(view), pack };
-  } else if (exact.length === 1) return { productId: exact[0].id, name: exact[0].name, status: "matched", candidates: [], pack: packOf(exact[0]) || null };
-  const close = (exact.length ? exact : all.filter((p) => norm(p.name).includes(norm(name)) || norm(name).includes(norm(p.name)))).slice(0, 8);
-  return { productId: null, name, status: close.length ? "ambiguous" : "unmatched", candidates: close.map(view), pack };
+  const exact = rows.filter((p) => STRONG_REASONS.includes(hits.get(p.id).reason));
+  const view = (p) => ({ id: p.id, name: p.name, packaging: p.packaging, productCode: p.productCode, reason: hits.get(p.id).reason });
+  if (exact.length) {
+    // one name (every pack of it) — the strongest layer only
+    const top = exact.filter((p) => rank(p) === rank(exact[0]));
+    if (pack) {
+      const byPack = top.filter((p) => samePack(packOf(p), pack));
+      if (byPack.length === 1) return { productId: byPack[0].id, name: byPack[0].name, status: "matched", candidates: [], pack, reason: hits.get(byPack[0].id).reason };
+      // the product exists, not in this pack: a new pack of it (one click), or another pack if that was meant
+      if (!byPack.length) return { productId: null, name, status: "new_pack", candidates: top.slice(0, 8).map(view), pack };
+      return { productId: null, name, status: "ambiguous", candidates: byPack.slice(0, 8).map(view), pack };
+    }
+    if (top.length === 1) return { productId: top[0].id, name: top[0].name, status: "matched", candidates: [], pack: packOf(top[0]) || null, reason: hits.get(top[0].id).reason };
+    return { productId: null, name, status: "ambiguous", candidates: top.slice(0, 8).map(view), pack };
+  }
+  // only a close name: a person confirms it (the asked pack first)
+  const close = pack ? [...rows.filter((p) => samePack(packOf(p), pack)), ...rows.filter((p) => !samePack(packOf(p), pack))] : rows;
+  return { productId: null, name, status: "ambiguous", candidates: close.slice(0, 8).map(view), pack };
 }
 
 /**
@@ -116,7 +136,7 @@ export async function createRequest({ companyId, userId = null, text = null, lin
         invoiceNumber: null,
         invoiceDate: { iso: today, raw: today },
         direct: true,
-        ...consigneeOf(customer),
+        ...withDestination(consigneeOf(customer), clean(country)?.toUpperCase().slice(0, 2) || null),
         ...(fromInvoice ? { invoiceNumber: fromInvoice.header?.invoiceNumber || null } : {}),
         request: { codes, ...(language ? { language } : {}), ...(chosen.length ? { templateIds: chosen } : {}), ...(issueDate ? { issueDate } : {}), ...(fromInvoice ? { sourceInvoiceId: fromInvoice.id } : {}), ...(meta || {}) },
       },
@@ -160,7 +180,7 @@ export async function previewLines({ companyId, text }) {
   const lines = [];
   for (const l of wanted) {
     const m = await matchLine(companyId, l);
-    lines.push({ asked: l.name, pack: m.pack || null, status: m.status, ...(m.productId ? { productId: m.productId, name: m.name } : {}), candidates: m.candidates || [] });
+    lines.push({ asked: l.name, pack: m.pack || null, status: m.status, ...(m.productId ? { productId: m.productId, name: m.name, reason: m.reason || null } : {}), candidates: m.candidates || [] });
   }
   return { lines };
 }
@@ -251,13 +271,33 @@ async function loadRequest(id, companyId) {
   return inv;
 }
 
-/** PATCH /certificate-requests/:id { issueDate: "YYYY-MM-DD" | null } — one issue date for all its certificates (Phase 3) */
-export async function setRequestOptions(id, companyId, { issueDate }) {
+/**
+ * PATCH /certificate-requests/:id { issueDate?: "YYYY-MM-DD" | null, customer?, country? } — one issue date for all its
+ * certificates (Phase 3); a customer / destination changed later reaches the request's DRAFTS only (an approved or final
+ * certificate keeps what it printed — a change there is a new revision).
+ */
+export async function setRequestOptions(id, companyId, { issueDate, customer, country } = {}, userId = null) {
   const inv = await loadRequest(id, companyId);
-  if (issueDate !== null && (typeof issueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(issueDate) || Number.isNaN(new Date(issueDate).getTime()))) throw new CertError("INVALID_DATE", "issueDate is YYYY-MM-DD (or null for today)", 400);
-  await prisma.invoice.update({ where: { id }, data: { header: { ...inv.header, request: { ...(inv.header?.request || {}), issueDate: issueDate || null } } } });
+  if (issueDate !== undefined && issueDate !== null && (typeof issueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(issueDate) || Number.isNaN(new Date(issueDate).getTime()))) throw new CertError("INVALID_DATE", "issueDate is YYYY-MM-DD (or null for today)", 400);
+  let header = { ...inv.header, ...(issueDate !== undefined ? { request: { ...(inv.header?.request || {}), issueDate: issueDate || null } } : {}) };
+  const code = country !== undefined ? clean(country)?.toUpperCase().slice(0, 2) || null : inv.country;
+  const partyChanged = customer !== undefined || country !== undefined;
+  if (customer !== undefined) {
+    for (const k of PARTY_KEYS) delete header[k];
+    header = { ...header, ...consigneeOf(customer) };
+  }
+  // a country that only came from the old destination follows the new one
+  if (country !== undefined && customer === undefined && header.customerCountry === destinationName(inv.country)) delete header.customerCountry;
+  if (partyChanged) header = withDestination(header, code);
+  await prisma.invoice.update({ where: { id }, data: { header, ...(country !== undefined ? { country: code } : {}) } });
+  if (partyChanged) {
+    const drafts = await prisma.certificate.findMany({ where: { invoiceId: id, status: "draft" }, select: { id: true } });
+    const party = Object.fromEntries(PARTY_KEYS.map((k) => [k, header[k] || ""]));
+    if (drafts.length) await applyConsignee({ companyId: inv.companyId, userId, certificateIds: drafts.map((d) => d.id), consignee: party });
+  }
   return getRequest(id, companyId);
 }
+const PARTY_KEYS = ["customerName", "customerAddress", "customerCountry", "customerPhone"];
 
 /** PATCH /certificate-requests/:id/lines/:lineId { productId } — a person picks the product of an unclear line */
 export async function resolveLine(id, companyId, lineId, { productId }) {
@@ -280,6 +320,9 @@ export async function generateRequest(id, companyId, userId) {
   const matched = inv.items.filter((i) => i.matchStatus === "matched");
   if (!matched.length) throw new CertError("LINES_UNCLEAR", "Choose the product of every unclear line first", 409, { lines: inv.items.map((i) => i.id) });
   if (inv.status === "review") await prisma.invoice.update({ where: { id }, data: { status: "ready", reviewedAt: new Date() } });
+  // an older request: the destination's country joins its consignee before the drafts are made
+  const header = withDestination(inv.header || {}, inv.country);
+  if (header !== inv.header) await prisma.invoice.update({ where: { id }, data: { header } });
   const made = await prisma.certificateItem.findMany({ where: { certificate: { invoiceId: id, status: { notIn: ["failed", "void"] } } }, select: { invoiceItemId: true } });
   if (!made.length) return startGeneration(id, inv.companyId, userId);
   const done = new Set(made.map((m) => m.invoiceItemId));
@@ -389,6 +432,9 @@ export async function getRequest(id, companyId) {
   const ready = await readinessMap(plan.entries.map((e) => e.templateVersionId));
   const rows = [];
   const outstanding = [];
+  // a certificate shared by several lines (one HC / FSC for the request) is ONE thing still missing, not one per line
+  // (retest 1 Dec: 4 lines → "16 still missing"; 4 COA + 4 COC + 1 HC + 1 FSC = 10)
+  const counted = new Set();
   for (const line of inv.items) {
     const cells = {};
     for (const code of codes) {
@@ -401,7 +447,7 @@ export async function getRequest(id, companyId) {
       if (cert && cert.status === "failed") cell = { status: "awaiting_inputs", certificateId: cert.id, missing: [{ code: "failed", ar: `${MISSING_AR.failed}: ${cert.error || ""}`.trim(), en: `${MISSING_EN.failed}: ${cert.error || ""}`.trim() }] };
       else if (cert) {
         const missing = cert.status === "final" ? [] : await missingOf(cert);
-        cell = { status: missing.length ? "awaiting_inputs" : statusOf(cert), certificateId: cert.id, revision: cert.revisionNumber, ...(inProgress ? { inProgress } : {}), shared: cert.items.length > 1, covers: cert.items.length, missing, comments: (cert.reviewComments || []).filter((c) => !c.resolvedAt), ...(cert.isExperimentSample ? { experiment: true } : {}) };
+        cell = { status: missing.length ? "awaiting_inputs" : statusOf(cert), certificateId: cert.id, revision: cert.revisionNumber, ...(inProgress ? { inProgress } : {}), shared: cert.items.length > 1, covers: cert.items.length, missing, comments: (cert.reviewComments || []).filter((c) => !c.resolvedAt && !c.action && String(c.comment || "").trim()), ...(cert.isExperimentSample ? { experiment: true } : {}) };
       } else {
         const entry = t && plan.entries.find((e) => e.certificateTypeId === t.id && e.invoiceItemIds.includes(line.id));
         const why = !line.productId ? (line.data?.extra?.match === "new_pack" ? "new_pack" : "unmatched") : !t ? "no_type" : !entry ? "no_template" : !ready[entry.templateVersionId]?.ready ? "not_ready" : "not_generated";
@@ -412,6 +458,10 @@ export async function getRequest(id, companyId) {
         cell = { status: "awaiting_inputs", missing: [{ code: why, ...text, ...(why === "not_ready" ? { link: ready[entry.templateVersionId].link } : {}) }] };
       }
       cells[code] = cell;
+      const shareEntry = !cert && t ? plan.entries.find((e) => e.certificateTypeId === t.id && e.invoiceItemIds.includes(line.id) && e.scope === "per_invoice") : null;
+      const once = cert ? `cert:${cert.id}` : shareEntry ? `entry:${code}:${shareEntry.templateVersionId}` : null;
+      if (once && counted.has(once)) continue;
+      if (once) counted.add(once);
       if (!["approved", "exported"].includes(cell.status)) outstanding.push({ lineNo: line.lineNo, product: line.product?.name || line.data?.name, code, status: cell.status, needs: cell.missing?.length ? cell.missing.map((m) => m.ar) : [STEP_NEED[cell.status]].filter(Boolean), needsEn: cell.missing?.length ? cell.missing.map((m) => m.en || m.ar) : [STEP_NEED_EN[cell.status]].filter(Boolean) });
     }
     rows.push({
@@ -458,7 +508,7 @@ export async function listRequests(scopeCompanyId, { companyId = null, page = 1,
         updatedAt: true,
         company: { select: { id: true, name: true } },
         items: { orderBy: { lineNo: "asc" }, select: { id: true, data: true, product: { select: { name: true, packaging: true } } } },
-        certificates: { where: { status: { notIn: ["pending", "superseded", "void"] } }, select: { status: true, revisionNumber: true, createdAt: true, certificateType: { select: { code: true } }, items: { select: { invoiceItemId: true } } } },
+        certificates: { where: { status: { notIn: ["pending", "superseded", "void"] } }, select: { id: true, status: true, revisionNumber: true, createdAt: true, certificateType: { select: { code: true } }, items: { select: { invoiceItemId: true } } } },
       },
     }),
   ]);
@@ -469,10 +519,12 @@ export async function listRequests(scopeCompanyId, { companyId = null, page = 1,
     const types = Object.fromEntries(codes.map((c) => [c, { total: 0, final: 0, draft: 0, failed: 0 }]));
     for (const code of new Set([...codes, ...r.certificates.map((c) => c.certificateType.code)])) {
       const t = (types[code] ||= { total: 0, final: 0, draft: 0, failed: 0 });
+      const seenCert = new Set(); // one HC for 3 lines is "HC 0/1", not 0/3 (retest 1 Dec)
       for (const line of r.items) {
         const { approved, working } = cellCertificates(r.certificates.filter((c) => c.certificateType.code === code && c.items.some((x) => x.invoiceItemId === line.id)));
         const cert = approved || working;
-        if (!cert) continue;
+        if (!cert || seenCert.has(cert.id)) continue;
+        seenCert.add(cert.id);
         t.total++;
         if (cert.status === "final") t.final++;
         else if (cert.status === "failed") t.failed++;

@@ -42,7 +42,9 @@ export const createRequest = catchAsync(async (req, res) => ok(res, await reques
 export const listRequests = catchAsync(async (req, res) => ok(res, await requests.listRequests(scopeOf(req), parse(z.object({ companyId: z.string().uuid().optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }), req.query))));
 export const getRequest = catchAsync(async (req, res) => ok(res, await requests.getRequest(req.params.id, scopeOf(req))));
 export const resolveLine = catchAsync(async (req, res) => ok(res, await requests.resolveLine(req.params.id, scopeOf(req), req.params.lineId, parse(z.object({ productId: z.string().uuid() }), req.body))));
-export const setRequestOptions = catchAsync(async (req, res) => ok(res, await requests.setRequestOptions(req.params.id, scopeOf(req), parse(z.object({ issueDate: z.string().nullable() }), req.body))));
+// retest 1 Dec: the customer and destination can change after the request is made (its drafts follow)
+const optionsBody = z.object({ issueDate: z.string().nullable().optional(), customer: requestBody.shape.customer, country: requestBody.shape.country });
+export const setRequestOptions = catchAsync(async (req, res) => ok(res, await requests.setRequestOptions(req.params.id, scopeOf(req), parse(optionsBody, req.body), actorId(req))));
 
 /** GET /companies/:id/numbering — the company's certificate numbering per type, each with its next number */
 export const getNumbering = catchAsync(async (req, res, next) => {
