@@ -11,6 +11,7 @@ import { prisma } from "../../../lib/prisma.js";
 import { replayText, toolRecord } from "./history.js";
 import { stepLabelAr } from "../cardArabic.js";
 import { expressDrop, expressDropAnswer, templateToolsAllowed, TEMPLATE_TOOLS, namesRequest } from "./dropRoute.js";
+import { egyptianArabic } from "./arabicTone.js";
 
 // The assistant's agent loop (C0): message + history + context + tool list →
 // model → tool calls → run them as the caller → results back → repeat until
@@ -178,7 +179,9 @@ export async function runAgent({ text, history = [], ctx, generate, onEvent = ()
   const out = (extra) => {
     const t = timingOf();
     console.log(`[assistant] timing: ${t.totalMs} ms — model ${t.modelMs} ms (${t.models.join(", ") || "0"}), tools ${t.toolMs} ms (${t.tools.join(", ") || "none"})`);
-    return { toolCalls, refs: [...refs.values()], modelCalls, usage, modules: chosen, blocks: [...blocks.values()], facts: facts(), timing: t, ...(guardEvents.length ? { guard: guardEvents } : {}), ...extra };
+    // the final Arabic answer in the app's simple Egyptian Arabic (QA 1 Dec: «تم تجهيز كارت…»)
+    const done = typeof extra?.text === "string" ? { ...extra, text: egyptianArabic(extra.text) } : extra;
+    return { toolCalls, refs: [...refs.values()], modelCalls, usage, modules: chosen, blocks: [...blocks.values()], facts: facts(), timing: t, ...(guardEvents.length ? { guard: guardEvents } : {}), ...done };
   };
 
   // files with a short message (or none): Express by code, not by the model's reading of the words

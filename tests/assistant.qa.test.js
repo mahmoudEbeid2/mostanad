@@ -51,7 +51,8 @@ async function main() {
     assert("an old answer that leaked a note is replayed cleaned", replayText({ role: "assistant", text: FAKE }) === "تم تجهيز بطاقة لإنشاء منتج جديد للسطر 1.");
     m = script([[call("start_draft", { tool: "create_product", values: [{ field: "name", value: `Qa ${s}` }] })], [{ text: "جهزت لك بطاقة بالمنتج." }]]);
     turn = await assistant.sendMessage(admin, conv.id, { text: `ضيف منتج اسمه Qa ${s}` }, { generate: m.generate });
-    assert("a real draft step lets the same words through", turn.message.text === "جهزت لك بطاقة بالمنتج.", turn.message.text);
+    // (the words through, in the app's Egyptian Arabic: «بطاقة» → «كارت», QA 1 Dec)
+    assert("a real draft step lets the same words through", turn.message.text === "جهزت لك كارت بالمنتج.", turn.message.text);
 
     console.log("\nPhase 2 — tools never disappear on a follow-up");
     assert("'اعرض المستندات الرقابية' → regulatory", selectModules("اعرض المستندات الرقابية").includes("regulatory"));
